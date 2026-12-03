@@ -258,7 +258,6 @@ export const STUDIO_ACL_SIXTEEN_COMMANDS = Object.freeze([
 ]);
 
 export const CANONICAL_TERMINAL_NOVA = Object.freeze({
-  repository: "Knowledge-Forge-AI/theme-forge-terminal-nova",
   commit: "461d9add96ed6c04b341e31305697a9046eed1a8",
   tree: "5857f60d230ca97cb586ccdd45dd54635ca1d9b7",
 });
