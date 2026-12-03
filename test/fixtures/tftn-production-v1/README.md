@@ -1,10 +1,9 @@
 # Theme Forge Terminal Nova Production Fixtures (v1)
 
-This directory contains the ten current production SVG assets and the legal/brand companion document snapshot from Theme Forge Terminal Nova.
+This directory contains ten production SVG assets and the legal and brand companion document from a historical Theme Forge Terminal Nova snapshot.
 
 ## Origin
 
-- **Repository:** `Knowledge-Forge-AI/theme-forge-terminal-nova`
 - **Commit:** `461d9add96ed6c04b341e31305697a9046eed1a8`
 - **SVG Source Directory:** `brand/dist/`
 - **Companion Document Source:** `brand/README.md`
@@ -14,7 +13,7 @@ This directory contains the ten current production SVG assets and the legal/bran
 
 ### Companion Document (1 file)
 
-- `brand-README.md` — Exact snapshot of `Knowledge-Forge-AI/theme-forge-terminal-nova/brand/README.md` at commit `461d9add96ed6c04b341e31305697a9046eed1a8`. Placed as `README.md` inside test bundle archives to represent Terminal Nova's actual companion document.
+- `brand-README.md` is the companion document from the snapshot above. Test bundle archives include it as `README.md`.
 
 ### SVG Assets (10 files)
 
