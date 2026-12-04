@@ -260,8 +260,16 @@ only a solid fill and an optional fill rule. The illustration must have
 no layout directives. The supported path commands are explicit integer
 `M`, `H`, `V` and `Z` commands and their relative forms.
 
-The original ID keeps the right side and the new ID names the left. Both
-keep the existing paint and position relative to other layers. Use
+With `cutX`, the original ID keeps the right side and the new ID names
+the left. For a horizontal split, supply `cutY` as the only cut coordinate:
+
+```json
+{"splitPath":{"id":"trace-detail-1139","newId":"trace-detail-1139-above","cutY":797}}
+```
+
+With `cutY`, the original ID keeps the contours below the cut and the
+new ID names the contours above. Both paths keep the existing paint and
+position relative to other layers. Use
 `--expect-scene-digest` with the reviewed scene's input digest to reject an
 edit against stale source.
 

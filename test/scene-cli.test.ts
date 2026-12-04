@@ -804,6 +804,58 @@ describe("tfsb scene CLI integration", () => {
         "--output", "revised.svg"], dir, capture().io)).toBe(0);
     });
 
+    const stackedPath = { ...compoundPath, d: "M 30 30 h 10 v 10 h -10 Z m 0 -25 h 10 v 10 h -10" };
+    const horizontalSplit = { id: "detail", newId: "detail-above", cutY: 20 };
+
+    it("splits a stack of contours by Y without moving its paths or changing paint", async () => {
+      const dir = await makeTestDir();
+      const scene = { ...compoundScene, elements: [stackedPath, ...sampleValidScene.elements] };
+      const original = JSON.stringify(scene);
+      const digest = "sha256:" + createHash("sha256").update(original).digest("hex");
+      await writeFile(join(dir, "scene.json"), original);
+      await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath: horizontalSplit }));
+      const args = ["scene", "revise", "scene.json", "--edits", "edits.json", "--expect-scene-digest", digest,
+        "--output", "revised.json", "--json"];
+
+      const preview = capture();
+      expect(await runCli([...args, "--dry-run"], dir, preview.io)).toBe(0);
+      await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      const actual = capture();
+      expect(await runCli(args, dir, actual.io)).toBe(0);
+      expect(JSON.parse(actual.stdout()).data.outputSha256).toBe(JSON.parse(preview.stdout()).data.outputSha256);
+      const revised = JSON.parse(await readFile(join(dir, "revised.json"), "utf8"));
+      expect(revised.elements).toMatchObject([
+        { ...stackedPath, d: "M 30 30 h 10 v 10 h -10 Z" },
+        { ...stackedPath, id: "detail-above", d: "M 30 5 h 10 v 10 h -10" },
+        ...sampleValidScene.elements,
+      ]);
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+      expect(await runCli(["scene", "compile", "revised.json", "--illustration-source",
+        "--output", "revised.svg"], dir, capture().io)).toBe(0);
+    });
+
+    const badHorizontalGeometry = "The horizontal cut must separate orthogonal integer contours with clearance on both sides.";
+    const badAxis = "Provide splitPath with distinct local IDs and exactly one integer cutX or cutY.";
+    it.each([
+      [{ ...horizontalSplit, cutY: 33 }, badHorizontalGeometry],
+      [{ ...horizontalSplit, cutY: 30 }, badHorizontalGeometry],
+      [{ ...horizontalSplit, cutY: -1 }, badHorizontalGeometry],
+      [{ ...horizontalSplit, cutY: 20.5 }, badAxis],
+      [{ ...horizontalSplit, cutX: 20 }, badAxis],
+      [{ id: "detail", newId: "detail-above" }, badAxis],
+    ])("refuses a horizontal cut with invalid geometry or an ambiguous axis %#", async (splitPath, message) => {
+      const dir = await makeTestDir();
+      const original = JSON.stringify({ ...compoundScene, elements: [stackedPath, ...sampleValidScene.elements] });
+      await writeFile(join(dir, "scene.json"), original);
+      await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath }));
+      const result = capture();
+      expect(await runCli(["scene", "revise", "scene.json", "--edits", "edits.json",
+        "--output", "revised.json", "--json"], dir, result.io)).toBe(1);
+      expect(JSON.parse(result.stdout()).diagnostics[0]).toMatchObject({ code: "SCENE_INVALID_PATH_EDITS", message });
+      await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+    });
+
     it.each([
       { splitPath: { ...splitPath, cutX: 10 } },
       { splitPath: { ...splitPath, cutX: 15 } },
