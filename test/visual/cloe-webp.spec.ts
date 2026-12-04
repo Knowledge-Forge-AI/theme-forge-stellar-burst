@@ -168,6 +168,7 @@ test("transparent editable SVG preserves alpha in Standard and Sharp WebP", asyn
     const original = await render(page, "/split-source.svg", width, height, null);
     const revised = await render(page, "/split-result.svg", width, height, null);
     expect(original[(48 * width + 3) * 4 + 3]).toBe(0);
+    expect(original[(24 * width + 32) * 4 + 3]).toBe(0);
     expect(original[(48 * width + 32) * 4 + 3]).toBe(128);
     expect(original[(48 * width + 16) * 4 + 3]).toBe(255);
     expect(revised.equals(original)).toBe(true);
