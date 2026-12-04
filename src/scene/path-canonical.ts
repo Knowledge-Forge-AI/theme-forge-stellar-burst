@@ -1,3 +1,5 @@
+import { DiagnosticError, diagnostic } from "../diagnostics.js";
+import { isLocalId } from "../primitives.js";
 import { formatCanonicalNumber } from "./canonical.js";
 import { SCENE_LIMITS } from "./constants.js";
 import { shortPathIntegerEnd } from "../path-number.js";
@@ -86,4 +88,124 @@ export function mapScenePaths(scene: VectorScene, formatPath: (data: string) => 
   const elements = visit(scene.elements);
   const symbols = scene.definitions?.symbols?.map((symbol) => ({ ...symbol, elements: visit(symbol.elements) }));
   return symbols ? { ...scene, elements, definitions: { ...scene.definitions, symbols } } : { ...scene, elements };
+}
+
+interface Contour {
+  readonly commands: string[];
+  readonly startX: number;
+  readonly startY: number;
+  minX: number;
+  maxX: number;
+  closed: boolean;
+}
+
+interface OrthogonalPartition {
+  readonly left: string;
+  readonly right: string;
+}
+
+/** Separate previously validated contours without cutting, closing, or reversing any of them. */
+function partitionOrthogonalPath(data: string, cutX: number): OrthogonalPartition | undefined {
+  const tokens = canonicalPathData(data).split(" ");
+  const left: string[] = [];
+  const right: string[] = [];
+  let contour: Contour | undefined;
+  let x = 0;
+  let y = 0;
+  let index = 0;
+
+  function integerOperand(): number | undefined {
+    const token = tokens[index++];
+    if (token === undefined || !/^-?\d+$/.test(token)) return undefined;
+    const value = Number(token);
+    return Number.isSafeInteger(value) ? value : undefined;
+  }
+
+  function retainContour(): boolean {
+    if (contour === undefined) return true;
+    const side = contour.maxX < cutX ? left : contour.minX > cutX ? right : undefined;
+    if (side === undefined) return false;
+    side.push(contour.commands.join(" "));
+    return true;
+  }
+
+  while (index < tokens.length) {
+    const command = tokens[index++];
+    if (command === "M" || command === "m") {
+      if (!retainContour()) return undefined;
+      const dx = integerOperand();
+      const dy = integerOperand();
+      if (dx === undefined || dy === undefined) return undefined;
+      x = command === "M" ? dx : x + dx;
+      y = command === "M" ? dy : y + dy;
+      if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return undefined;
+      contour = { startX: x, startY: y, minX: x, maxX: x, commands: [`M ${x} ${y}`], closed: false };
+      continue;
+    }
+    if (contour === undefined || contour.closed) return undefined;
+    if (command === "Z" || command === "z") {
+      contour.commands.push("Z");
+      contour.closed = true;
+      x = contour.startX;
+      y = contour.startY;
+      continue;
+    }
+    if (command !== "H" && command !== "h" && command !== "V" && command !== "v") return undefined;
+    const coordinate = integerOperand();
+    if (coordinate === undefined) return undefined;
+    if (command === "H" || command === "h") {
+      x = command === "H" ? coordinate : x + coordinate;
+      contour.minX = Math.min(contour.minX, x);
+      contour.maxX = Math.max(contour.maxX, x);
+    } else {
+      y = command === "V" ? coordinate : y + coordinate;
+    }
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) return undefined;
+    contour.commands.push(`${command} ${coordinate}`);
+  }
+
+  if (!retainContour() || left.length === 0 || right.length === 0) return undefined;
+  return { left: left.join(" "), right: right.join(" ") };
+}
+function invalidPartition(message: string): never {
+  throw new DiagnosticError(diagnostic({ operation: "build", domain: "scene" }, "SCENE_INVALID_PATH_EDITS", message));
+}
+
+/** An opt-in same-paint split leaves the retained path first in its original paint position. */
+export function partitionSceneElements(scene: VectorScene, value: unknown): VectorScene {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    invalidPartition("Provide splitPath with id, newId and cutX.");
+  }
+  const request = value as Record<string, unknown>;
+  const { id, newId, cutX } = request;
+  if (Object.keys(request).length !== 3 ||
+      !Object.hasOwn(request, "id") || !Object.hasOwn(request, "newId") || !Object.hasOwn(request, "cutX") ||
+      typeof id !== "string" || typeof newId !== "string" ||
+      !isLocalId(id) || !isLocalId(newId) || newId === id ||
+      typeof cutX !== "number" || !Number.isSafeInteger(cutX)) {
+    invalidPartition("Provide splitPath with distinct local IDs and an integer cutX.");
+  }
+  if (scene.profile !== "illustration" || scene.layout?.length) {
+    invalidPartition("Path partition requires an illustration without layout directives.");
+  }
+  const index = scene.elements.findIndex(element => element.id === id);
+  const path = scene.elements[index];
+  if (path?.type !== "path" || path.transform?.length || path.bounds !== undefined ||
+      path.presentation?.fill?.type !== "solid" ||
+      Object.keys(path.presentation).some(key => key !== "fill" && key !== "fillRule")) {
+    invalidPartition("Path partition requires a top-level untransformed path with only a solid fill and optional fill rule.");
+  }
+  const partition = partitionOrthogonalPath(path.d, cutX);
+  if (partition === undefined) {
+    invalidPartition("The vertical cut must separate orthogonal integer contours with clearance on both sides.");
+  }
+  return {
+    ...scene,
+    elements: [
+      ...scene.elements.slice(0, index),
+      { ...path, d: partition.right },
+      { ...path, id: newId, d: partition.left },
+      ...scene.elements.slice(index + 1),
+    ],
+  };
 }

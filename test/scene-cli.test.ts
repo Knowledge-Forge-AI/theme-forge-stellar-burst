@@ -769,6 +769,76 @@ describe("tfsb scene CLI integration", () => {
       expect(await readFile(join(dir, "revise.svg"), "utf8")).toContain('d="M 4 5 Q 6 7 9 5"');
     });
 
+    const compoundPath = {
+      id: "detail",
+      type: "path",
+      d: "M 30 0 h 10 v 10 h -10 Z m -25 0 h 10 v 10 h -10",
+      presentation: { fill: { type: "solid", color: "#4A90E2" }, fillRule: "evenodd" },
+    };
+    const compoundScene = { ...sampleValidScene, elements: [compoundPath, ...sampleValidScene.elements] };
+    const splitPath = { id: "detail", newId: "detail-left", cutX: 20 };
+
+    it("partitions disconnected contours in paint order through the reviewed revision command", async () => {
+      const dir = await makeTestDir();
+      const original = JSON.stringify(compoundScene);
+      const digest = `sha256:${createHash("sha256").update(original).digest("hex")}`;
+      await writeFile(join(dir, "scene.json"), original);
+      await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath }));
+      const args = ["scene", "revise", "scene.json", "--edits", "edits.json", "--expect-scene-digest", digest,
+        "--output", "revised.json", "--json"];
+
+      const preview = capture();
+      expect(await runCli([...args, "--dry-run"], dir, preview.io)).toBe(0);
+      await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      const applied = capture();
+      expect(await runCli(args, dir, applied.io)).toBe(0);
+      expect(JSON.parse(applied.stdout()).data.outputSha256).toBe(JSON.parse(preview.stdout()).data.outputSha256);
+      const revised = JSON.parse(await readFile(join(dir, "revised.json"), "utf8"));
+      expect(revised.elements).toMatchObject([
+        { ...compoundPath, d: "M 30 0 h 10 v 10 h -10 Z" },
+        { ...compoundPath, id: "detail-left", d: "M 5 0 h 10 v 10 h -10" },
+        ...sampleValidScene.elements,
+      ]);
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+      expect(await runCli(["scene", "compile", "revised.json", "--illustration-source",
+        "--output", "revised.svg"], dir, capture().io)).toBe(0);
+    });
+
+    it.each([
+      { splitPath: { ...splitPath, cutX: 10 } },
+      { splitPath: { ...splitPath, cutX: 15 } },
+      { splitPath: { ...splitPath, newId: "rect-1" } },
+      { splitPath: { ...splitPath, cutX: 20.5 } },
+      { splitPath, removeGroup: "face" },
+    ])("refuses ambiguous or invalid contour edits without writing a target %#", async (edits) => {
+      const dir = await makeTestDir();
+      const original = JSON.stringify(compoundScene);
+      await writeFile(join(dir, "scene.json"), original);
+      await writeFile(join(dir, "edits.json"), JSON.stringify(edits));
+      expect(await runCli(["scene", "revise", "scene.json", "--edits", "edits.json",
+        "--output", "revised.json"], dir, capture().io)).toBe(1);
+      await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+    });
+
+    it.each([
+      { d: "M 30 0 Q 32 2 40 10 Z M 5 0 H 15 V 10 H 5 Z" },
+      { presentation: { ...compoundPath.presentation, fillOpacity: 0.5 } },
+      { presentation: { ...compoundPath.presentation, stroke: { type: "solid", color: "#223344" } } },
+    ])("refuses contour geometries or paint outside the same-fill split contract %#", async (override) => {
+      const dir = await makeTestDir();
+      const original = JSON.stringify({
+        ...compoundScene, elements: [{ ...compoundPath, ...override }, ...sampleValidScene.elements],
+      });
+      await writeFile(join(dir, "scene.json"), original);
+      await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath }));
+      const cap = capture();
+      expect(await runCli(["scene", "revise", "scene.json", "--edits", "edits.json",
+        "--output", "revised.json", "--json"], dir, cap.io)).toBe(1);
+      expect(JSON.parse(cap.stdout()).diagnostics[0].code).toBe("SCENE_INVALID_PATH_EDITS");
+      await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
     it("binds the edit to the exact reviewed input bytes in dry-run and write mode", async () => {
       const dir = await makeTestDir();
       const scenePath = join(dir, "scene.json");
