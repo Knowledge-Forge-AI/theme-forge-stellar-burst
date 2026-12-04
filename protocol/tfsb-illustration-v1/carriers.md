@@ -22,10 +22,18 @@ derived from validated public IDs, not accepted as caller-provided paths.
 
 ## Derivative recipes
 
-A carrier can contain legacy derivative recipes (versions 1 and 2) and
-exact-area WebP recipes (version 3). Each recipe is stored as canonical JSON
-and retains its original versioned digest. Readers that predate version 3
-refuse carriers containing it.
+A carrier can contain standard derivative recipes (versions 1 and 2),
+exact-area WebP recipes (version 3), RGB6 exact-area WebP recipes (version
+4), and locality WebP recipes (version 5). Each recipe is stored as
+canonical JSON and retains its versioned digest. Readers refuse carriers
+containing an unsupported recipe version.
+
+The locality profile binds the reviewed PNG master, the 512 × 768
+Mitchell resize, and the fixed opaque-interior rounding rule. It stores
+the rounded pixels as lossless WebP and verifies the decoded pixels against
+that raster before export. The original RGB values can change by up to
+two 8-bit levels inside opaque regions. Resized alpha and translucent
+boundary pixels are preserved.
 
 An exact-area recipe binds a PNG master by checksum and exact dimensions.
 Its output preserves the complete canvas at the specified responsive size.

@@ -527,6 +527,63 @@ test("Cloe layered contour refinements preserve Fine Sharp WebP detail", async (
     }
   }
   expect(lowerBodyGain, "Fine Sharp lower-body edge gain across delivery sizes").toBeGreaterThan(0);
+
+  await test.step("Locality WebP roundtrip preserves the full canvas and resized alpha", async () => {
+    const master = "chalkboard.svg";
+    const svgDigest = sha256(await readFile(info.outputPath(master)));
+    async function exportResponsive(file: string, flags: string[]) {
+      const { data } = await scene([
+        "export-webp", master, "--expect-svg-digest", svgDigest,
+        "--output-width", "512", ...flags, "--output", file,
+      ]);
+      const bytes = await readFile(info.outputPath(file));
+      expect(data).toMatchObject({
+        svgDigest, pngDigest: chalkboard.pngDigest, rasterWidth: 1024, rasterHeight: 1536,
+        receipt: { outputSha256: sha256(bytes), width: 512, height: 768 },
+      });
+      return { data, bytes };
+    }
+    const fullColor = await exportResponsive("chalkboard-mitchell-lossless.webp", [
+      "--resize-filter", "Mitchell", "--quality", "100",
+    ]);
+    const locality = await exportResponsive("chalkboard-locality.webp", ["--locality-webp"]);
+    const repeat = await exportResponsive("chalkboard-locality-repeat.webp", ["--locality-webp"]);
+    expect(locality.data.recipe).toMatchObject({
+      schemaVersion: 5,
+      sourceSha256: chalkboard.pngDigest,
+      output: { filter: "Mitchell", encoding: "opaque-rgb4-nearest-ties-down-vp8l-v1" },
+    });
+    expect(repeat.data.recipe.recipeDigest).toBe(locality.data.recipe.recipeDigest);
+    expect(repeat.data.receipt.receiptDigest).toBe(locality.data.receipt.receiptDigest);
+    expect(repeat.bytes.equals(locality.bytes)).toBe(true);
+    expect(locality.bytes.byteLength).toBeLessThan(fullColor.bytes.byteLength);
+
+    await page.route("http://cloe.test/chalkboard-mitchell-lossless.webp", route =>
+      route.fulfill({ contentType: "image/webp", body: fullColor.bytes }));
+    await page.route("http://cloe.test/chalkboard-locality.webp", route =>
+      route.fulfill({ contentType: "image/webp", body: locality.bytes }));
+    const basePixels = await render(page, "/chalkboard-mitchell-lossless.webp", 512, 768, null);
+    const localityPixels = await render(page, "/chalkboard-locality.webp", 512, 768, null);
+    let maxRgbChange = 0;
+    let maxAlphaChange = 0;
+    for (let i = 0; i < basePixels.length; i += 4) {
+      maxAlphaChange = Math.max(maxAlphaChange, Math.abs(basePixels[i + 3]! - localityPixels[i + 3]!));
+      for (let channel = 0; channel < 3; channel += 1) {
+        maxRgbChange = Math.max(maxRgbChange, Math.abs(basePixels[i + channel]! - localityPixels[i + channel]!));
+      }
+    }
+    expect(maxAlphaChange).toBe(0);
+    expect(maxRgbChange).toBeGreaterThan(0);
+    expect(maxRgbChange).toBeLessThanOrEqual(2);
+    await info.attach("cloe-locality-webp-evidence.json", {
+      body: JSON.stringify({
+        svgDigest, pngDigest: chalkboard.pngDigest, maxRgbChange, maxAlphaChange,
+        locality: locality.data.receipt, lossless: fullColor.data.receipt, repeat: repeat.data.receipt,
+      }),
+      contentType: "application/json",
+    });
+  });
+
 });
 
 for (const detail of [null, "--high-detail", "--native-detail"] as const) {

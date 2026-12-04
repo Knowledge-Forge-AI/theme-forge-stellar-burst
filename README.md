@@ -220,6 +220,14 @@ a slot name stays the same. Use separate exports when comparing `--rgb6` to `--q
 or `--sharp-chroma`. Review smooth gradients for banding before
 selecting this mode for delivery.
 
+Use `--output-width 512 --locality-webp` to export a full 2:3 artboard as a
+512 × 768 WebP for reviewing local paint changes. The recipe resizes with
+Mitchell, rounds RGB by at most two levels inside fully opaque areas, and
+keeps the resized alpha and its boundary pixels. WebP stores the resulting
+pixels losslessly. This is recipe v5 for managed carrier replay. The
+option supplies its own filter, quality and encoder method. Compare this
+profile against the default when choosing delivery assets.
+
 To reopen the reviewed SVG for editing, pass the matching digest to
 `scene import-svg`. Compile edits to a new SVG and export against its
 new digest. Reviewed import and export recognize spaced and compact

@@ -389,7 +389,60 @@ function validateAreaRecipe(value: unknown): AreaRecipe {
   return Object.freeze({ ...recipe, recipeDigest });
 }
 
-export type CarrierDerivativeRecipe = RasterDerivativeRecipe | AreaRecipe;
+const LOCALITY_ENCODING_ID = "opaque-rgb4-nearest-ties-down-vp8l-v1" as const;
+const LOCALITY_WIDTH = 512;
+const LOCALITY_HEIGHT = 768;
+const LOCALITY_RGBA_BYTES = LOCALITY_WIDTH * LOCALITY_HEIGHT * 4;
+
+type LocalityRecipeWithoutDigest = Omit<RasterDerivativeRecipeWithoutDigestV1, "schemaVersion" | "sourceMime" | "output"> & {
+  readonly schemaVersion: 5;
+  readonly sourceMime: "image/png";
+  readonly output: RasterDerivativeOutputRecipeV1 & {
+    readonly mime: "image/webp";
+    readonly quality: 100;
+    readonly method: 5;
+    readonly filter: "Mitchell";
+    readonly encoding: typeof LOCALITY_ENCODING_ID;
+  };
+};
+
+type LocalityRecipe = LocalityRecipeWithoutDigest & { readonly recipeDigest: Sha256Digest };
+
+function normalizeLocalityRecipe(value: unknown): LocalityRecipeWithoutDigest {
+  const record = plainRecord(value);
+  const { output: raw, schemaVersion, recipeDigest: _digest, ...rest } = record;
+  const { encoding, ...output } = plainRecord(raw);
+  if (schemaVersion !== 5 || encoding !== LOCALITY_ENCODING_ID) invalid();
+  const { base } = normalizeRecipe({ ...rest, schemaVersion: 1, output }, false);
+  if (base.sourceMime !== "image/png" || base.output.mime !== "image/webp" || base.output.width !== LOCALITY_WIDTH
+      || base.output.height !== LOCALITY_HEIGHT || base.output.filter !== "Mitchell"
+      || base.output.quality !== 100 || base.output.method !== 5) invalid();
+  return Object.freeze({
+    ...base, schemaVersion: 5, sourceMime: "image/png",
+    output: Object.freeze({
+      ...base.output, mime: "image/webp", filter: "Mitchell", quality: 100, method: 5, encoding: LOCALITY_ENCODING_ID,
+    }),
+  });
+}
+
+function localityRecipeDigest(recipe: LocalityRecipeWithoutDigest): Sha256Digest {
+  return computeSha256(Buffer.from(`tfsb.raster-derivative-recipe-v5\n${canonicalJson(recipe)}`, "utf8"));
+}
+
+export type CarrierDerivativeRecipe = RasterDerivativeRecipe | AreaRecipe | LocalityRecipe;
+
+export function requiresLosslessCarrierWebp(recipe: CarrierDerivativeRecipe): boolean {
+  return recipe.schemaVersion === 5 || isRgb6Recipe(recipe);
+}
+
+export function matchesCarrierSourceDimensions(recipe: CarrierDerivativeRecipe, width: number, height: number): boolean {
+  if (recipe.schemaVersion === 3 || recipe.schemaVersion === 4) {
+    return width === recipe.sourceWidth && height === recipe.sourceHeight;
+  }
+  if (recipe.schemaVersion !== 5) return true;
+  return width >= recipe.output.width && height >= recipe.output.height
+    && width * recipe.output.height === height * recipe.output.width;
+}
 
 export function isRgb6Recipe(recipe: CarrierDerivativeRecipe): boolean {
   return recipe.schemaVersion === 4 && recipe.output.encoding === RGB6_ENCODING_ID;
@@ -401,6 +454,12 @@ export function validateCarrierDerivativeRecipe(value: unknown): CarrierDerivati
     case 2: return validateRasterDerivativeRecipe(value);
     case 3:
     case 4: return validateAreaRecipe(value);
+    case 5: {
+      const recipe = normalizeLocalityRecipe(value);
+      const recipeDigest = digest(own(plainRecord(value), "recipeDigest"));
+      if (recipeDigest !== localityRecipeDigest(recipe)) invalid();
+      return Object.freeze({ ...recipe, recipeDigest });
+    }
     default: return invalid();
   }
 }
@@ -415,9 +474,13 @@ export function bindCarrierComparisonProcessor(
 ): CarrierDerivativeRecipe {
   const { recipeDigest: _savedDigest, ...source } = savedRecipe;
   const recipe = { ...source, processor };
-  const recipeDigest = (recipe.schemaVersion === 3 || recipe.schemaVersion === 4)
-    ? areaRecipeDigest(normalizeAreaRecipe(recipe, false))
-    : computeRasterDerivativeRecipeDigest(recipe);
+  let recipeDigest: Sha256Digest;
+  switch (recipe.schemaVersion) {
+    case 3:
+    case 4: recipeDigest = areaRecipeDigest(normalizeAreaRecipe(recipe, false)); break;
+    case 5: recipeDigest = localityRecipeDigest(normalizeLocalityRecipe(recipe)); break;
+    default: recipeDigest = computeRasterDerivativeRecipeDigest(recipe);
+  }
   return validateCarrierDerivativeRecipe({ ...recipe, recipeDigest });
 }
 
@@ -573,7 +636,7 @@ function inspectWebpHeader(bytes: Uint8Array, failureCode: RasterWebpFailureCode
   return Object.freeze({ width: imageDimensions[0], height: imageDimensions[1], alpha });
 }
 
-function inspectSource(bytes: Uint8Array, recipe: RasterDerivativeRecipe): Readonly<{ width: number; height: number; decode: "png-pixels-decoded" | "webp-header-only" }> {
+function inspectSource(bytes: Uint8Array, recipe: Pick<CarrierDerivativeRecipe, "sourceSha256" | "sourceMime">): Readonly<{ width: number; height: number; decode: "png-pixels-decoded" | "webp-header-only" }> {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 1 || bytes.byteLength > DERIVATIVE_LIMITS.sourceBytes) throw new RasterDerivativeError("SOURCE_INVALID");
   if (computeSha256(bytes) !== recipe.sourceSha256) throw new RasterDerivativeError("SOURCE_CHECKSUM_MISMATCH");
   const inspection = inspectRasterIllustrationSource(bytes, recipe.sourceMime);
@@ -813,7 +876,7 @@ function parseIdentify(textValue: string): Readonly<{ width: number; height: num
 }
 
 async function verifyWebpOutput(bytes: Uint8Array, recipe: CarrierDerivativeRecipe, run: RunMagick): Promise<Readonly<{ width: number; height: number; alpha: RasterDerivativeAlpha }>> {
-  const header = inspectWebpHeader(bytes, "OUTPUT_INVALID", true, isRgb6Recipe(recipe));
+  const header = inspectWebpHeader(bytes, "OUTPUT_INVALID", true, requiresLosslessCarrierWebp(recipe));
   if (header.width !== recipe.output.width || header.height !== recipe.output.height) throw new RasterDerivativeError("OUTPUT_INVALID");
   let identify: string;
   try {
@@ -880,7 +943,7 @@ export function verifyRasterDerivativeOutput(
     || output.byteLength > DERIVATIVE_LIMITS.outputBytes
     || computeSha256(output.bytes) !== output.sha256
   ) throw new RasterDerivativeError("OUTPUT_INVALID");
-  if (isRgb6Recipe(recipe)) {
+  if (requiresLosslessCarrierWebp(recipe)) {
     const header = inspectWebpHeader(output.bytes, "OUTPUT_INVALID", true, true);
     if (header.width !== output.width || header.height !== output.height || header.alpha !== output.alpha) {
       throw new RasterDerivativeError("OUTPUT_INVALID");
@@ -991,6 +1054,80 @@ export async function renderSceneWebpArea(source: Uint8Array, options: Readonly<
   return { recipe, output, receipt: verifyRasterDerivativeOutput(output, recipe) };
 }
 
+function roundLocalityRgba(source: Uint8Array): Uint8Array {
+  if (source.byteLength !== LOCALITY_RGBA_BYTES) throw new RasterDerivativeError("OUTPUT_INVALID");
+  const result = new Uint8Array(source);
+  const stride = LOCALITY_WIDTH * 4;
+  const roundChannel = (value: number): number => Math.min(255, Math.floor((value + 1) / 4) * 4);
+  for (let y = 1; y < LOCALITY_HEIGHT - 1; y += 1) {
+    for (let x = 1; x < LOCALITY_WIDTH - 1; x += 1) {
+      const i = y * stride + x * 4;
+      if (source[i + 3] !== 255 || source[i - 1] !== 255 || source[i + 7] !== 255
+          || source[i - stride + 3] !== 255 || source[i + stride + 3] !== 255) continue;
+      result[i] = roundChannel(source[i]!);
+      result[i + 1] = roundChannel(source[i + 1]!);
+      result[i + 2] = roundChannel(source[i + 2]!);
+    }
+  }
+  return result;
+}
+
+async function executeLocalityRecipe(source: Uint8Array, recipe: LocalityRecipe, run: RunMagick): Promise<RasterDerivativeOutputV1> {
+  const inspected = inspectSource(source, recipe);
+  const { width, height } = recipe.output;
+  if (!matchesCarrierSourceDimensions(recipe, inspected.width, inspected.height)) {
+    throw new RasterDerivativeError("SOURCE_INVALID");
+  }
+  const deadline = performance.now() + DERIVATIVE_LIMITS.processTimeoutMs;
+  const remaining = (): number => {
+    const budget = Math.floor(deadline - performance.now());
+    if (budget <= 0) throw new RasterDerivativeError("PROCESS_TIMEOUT");
+    return budget;
+  };
+  const rgba = await run(["png:-", "-colorspace", "sRGB", "-filter", recipe.output.filter,
+    "-resize", `${width}x${height}`, "-gravity", "center", "-background", "none", "-extent",
+    `${width}x${height}`, "-strip", "-depth", "8", "rgba:-"], source, LOCALITY_RGBA_BYTES, remaining());
+  const rounded = roundLocalityRgba(rgba);
+  const bytes = await run(["-size", `${width}x${height}`, "-depth", "8", "rgba:-", "-strip", "-quality",
+    String(recipe.output.quality), "-define", "webp:lossless=true", "-define", "webp:exact=true",
+    "-define", `webp:method=${recipe.output.method}`, "webp:-"], rounded, DERIVATIVE_LIMITS.outputBytes, remaining());
+  const header = inspectWebpHeader(bytes, "OUTPUT_INVALID", true, true);
+  const alpha = alphaFromRgba(rounded);
+  if (header.width !== width || header.height !== height || header.alpha !== alpha) throw new RasterDerivativeError("OUTPUT_INVALID");
+  const decoded = await run(["webp:-", "-depth", "8", "rgba:-"], bytes, LOCALITY_RGBA_BYTES, remaining());
+  if (!Buffer.from(decoded).equals(Buffer.from(rounded))) throw new RasterDerivativeError("OUTPUT_INVALID");
+  return Object.freeze({
+    sourceSha256: recipe.sourceSha256, recipeDigest: recipe.recipeDigest, processor: recipe.processor,
+    mime: "image/webp", bytes: new Uint8Array(bytes), sha256: computeSha256(bytes), byteLength: bytes.byteLength,
+    width, height, alpha, verification: "processor-decoded-dimensions",
+  });
+}
+
+/** Encode the reviewed scene with the fixed locality-preserving responsive preset. */
+export async function renderSceneWebpLocality(source: Uint8Array, recipeId = "scene-webp-locality"): Promise<{
+  readonly recipe: LocalityRecipe;
+  readonly output: RasterDerivativeOutputV1;
+  readonly receipt: RasterDerivativeReceiptV1;
+}> {
+  if (!(source instanceof Uint8Array) || source.byteLength < 1 || source.byteLength > DERIVATIVE_LIMITS.sourceBytes) {
+    throw new RasterDerivativeError("SOURCE_INVALID");
+  }
+  const snapshot = new Uint8Array(source);
+  const capability = await probeMagickDerivativeCapability();
+  if (!capability.available) throw new RasterDerivativeError("PROCESSOR_UNAVAILABLE");
+  const normalized = normalizeLocalityRecipe({
+    schema: DERIVATIVE_RECIPE_SCHEMA_ID, schemaVersion: 5, recipeId, recipeRevision: 1, sourceMime: "image/png",
+    sourceSha256: computeSha256(snapshot), processor: capability.processor,
+    output: {
+      mime: "image/webp", width: LOCALITY_WIDTH, height: LOCALITY_HEIGHT, fit: "contain-pad", colorSpace: "srgb",
+      metadata: "stripped", alpha: "preserve", quality: 100, method: 5, filter: "Mitchell", encoding: LOCALITY_ENCODING_ID,
+    },
+  });
+  const recipe = Object.freeze({ ...normalized, recipeDigest: localityRecipeDigest(normalized) });
+  const output = await executeLocalityRecipe(snapshot, recipe, runMagick);
+  return { recipe, output, receipt: verifyRasterDerivativeOutput(output, recipe) };
+}
+
 /** Replay only a validated carrier recipe against its authenticated source and processor. */
 export async function renderCarrierDerivative(
   source: Uint8Array, savedRecipe: CarrierDerivativeRecipe,
@@ -1002,6 +1139,12 @@ export async function renderCarrierDerivative(
   }
   const snapshot = new Uint8Array(source);
   if (computeSha256(snapshot) !== recipe.sourceSha256) throw new RasterDerivativeError("SOURCE_CHECKSUM_MISMATCH");
+  if (recipe.schemaVersion === 5) {
+    const capability = await probeMagickDerivativeCapability();
+    if (!capability.available) throw new RasterDerivativeError("PROCESSOR_UNAVAILABLE");
+    if (!sameProcessor(recipe.processor, capability.processor)) throw new RasterDerivativeError("PROCESSOR_MISMATCH");
+    return executeLocalityRecipe(snapshot, recipe, runMagick);
+  }
   let decoded: ReturnType<typeof decodeStrictPng>;
   try { decoded = decodeStrictPng(snapshot); } catch { throw new RasterDerivativeError("SOURCE_INVALID"); }
   if (decoded.width !== recipe.sourceWidth || decoded.height !== recipe.sourceHeight) {
