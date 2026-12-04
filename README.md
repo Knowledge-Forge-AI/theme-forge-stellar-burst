@@ -247,6 +247,19 @@ tfsb scene revise reopened.scene.json --edits edits.json --output revised.scene.
 tfsb scene compile revised.scene.json --illustration-source --output revised.svg --json > revised-compile.json
 ```
 
+To edit the two sides of a dense traced path independently, give
+`scene revise` a single `splitPath` operation:
+
+```json
+{"splitPath":{"id":"trace-detail-1232","newId":"trace-detail-left","cutX":170}}
+```
+
+The vertical cut must fall between existing integer orthogonal contours of a
+top-level, untransformed illustration path with a solid fill. The original ID
+keeps the right side and the new ID names the left. Both keep the existing
+paint and position relative to other layers. Use `--expect-scene-digest` with
+the reviewed scene's input digest to reject an edit against stale source.
+
 ## New-project quick start
 
 1. **Import** an archive of vector assets into your project:
