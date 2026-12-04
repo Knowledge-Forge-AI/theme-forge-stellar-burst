@@ -7,7 +7,7 @@ import { computeSha256 } from "../src/digests.js";
 import { createRasterIllustrationRecord, serializeRasterIllustration } from "../src/illustration/v1.js";
 import {
   bindCarrierComparisonProcessor, createRasterDerivativeRecipe, probeMagickDerivativeCapability,
-  renderRasterDerivative, renderSceneWebpArea, type CarrierDerivativeRecipe,
+  renderRasterDerivative, renderSceneWebpArea, renderSceneWebpLocality, type CarrierDerivativeRecipe,
 } from "../src/illustration/derivative.js";
 import { loadRasterCapability } from "../src/brand/raster-capability.js";
 import { compileScene } from "../src/scene/index.js";
@@ -55,6 +55,54 @@ async function fixture() {
 }
 
 describe("managed saved-raster consumer", () => {
+  it("binds locality WebP to an admissible full-frame carrier and replays its reviewed SVG", async ({ skip }) => {
+    const raster = await loadRasterCapability();
+    const encoder = await probeMagickDerivativeCapability();
+    if (!raster.available || !encoder.available) { skip("Qualified raster and encoder required."); return; }
+    const width = 512, height = 768;
+    const scene = compileScene({
+      schema: "tfsb.vector-scene-v1", compatibility: 1, compilerLevel: 1, profile: "illustration",
+      artboard: { width, height, viewBox: [0, 0, width, height], policy: "contain" },
+      accessibility: { mode: "decorative" },
+      elements: [{ type: "path", id: "ink", d: "M 16 17 L 310 48 L 51 607 Z",
+        presentation: { fill: { type: "solid", color: "#6366ff" } } }],
+    }, { compactPaths: true });
+    if (!scene.ok) throw new Error("Expected a canonical SVG fixture.");
+    const svg = Buffer.from(scene.value.svg);
+    const frame = await raster.adapter.renderSvg({
+      canonicalSvgBytes: svg, width, height, backgroundRgba: null, alpha: "straight", fit: "contain-pad", colorSpace: "srgb",
+    });
+    const { recipe, output } = await renderSceneWebpLocality(frame.pngBytes);
+    const input = {
+      illustrationId: "synthetic-hero", revision: 1, operation: "import" as const,
+      characters: [{ id: "synthetic", revision: 1 }], style: { id: "fixture", revision: 1 },
+      provider: null, model: null,
+      source: { sha256: computeSha256(frame.pngBytes), mime: "image/png" as const,
+        byteLength: frame.pngBytes.byteLength, dimensions: { width, height }, alpha: "straight" as const },
+      references: [{ id: "reviewed-svg", sha256: computeSha256(svg) }], lineage: { parentDigest: null },
+      exportRecipes: [{ id: recipe.recipeId, recipeSha256: recipe.recipeDigest, mime: "image/webp" as const,
+        width, height, alpha: "straight" as const }],
+    };
+    const root = await temporary();
+    const carrier = join(root, "locality");
+    await writeFile(join(root, "reviewed.svg"), svg);
+    const parameters = { directory: carrier, packageId: "fixture-art", revision: 1,
+      derivatives: [{ recipe, bytes: output.bytes }] };
+    const wrongDimensions = createRasterIllustrationRecord({ ...input,
+      source: { ...input.source, dimensions: { width, height: height - 1 } } });
+    await expect(writeIllustrationCarrier({ ...parameters, record: wrongDimensions }))
+      .rejects.toMatchObject({ code: "ILLUSTRATION_CARRIER_INPUT_INVALID" });
+    await expect(readdir(root)).resolves.toEqual(["reviewed.svg"]);
+    await writeIllustrationCarrier({ ...parameters, record: createRasterIllustrationRecord(input) });
+    let stdout = "";
+    const status = await runIllustrationConsumerCli(["carrier-verify-svg", "--directory", "locality",
+      "--svg", "reviewed.svg", "--json"], root, { stdout: text => { stdout += text; }, stderr: () => {} });
+    expect(status).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ state: "verified", data: {
+      derivatives: [{ id: recipe.recipeId, sha256: output.sha256, alpha: "has-alpha" }], providerRequests: 0,
+    } });
+  });
+
   it("replays canonical SVG and separates strict encoder identity from byte comparison", async ({ skip }) => {
     const raster = await loadRasterCapability();
     const encoder = await probeMagickDerivativeCapability();

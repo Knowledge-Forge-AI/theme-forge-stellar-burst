@@ -11,6 +11,7 @@ import {
   renderRasterDerivative,
   renderSceneWebp,
   renderSceneWebpArea,
+  renderSceneWebpLocality,
   type CarrierDerivativeRecipe,
   verifyRasterDerivativeOutput,
   type RasterDerivativeReceiptV1,
@@ -437,7 +438,7 @@ async function publishDerivative(
 /** Encode a reviewed scene's in-memory PNG with the standard illustration WebP recipe. */
 export async function exportSceneWebp(
   source: Uint8Array, width: number, height: number, output: string, cwd: string,
-  quality?: number, sharpChroma = false, filter?: RasterDerivativeFilter, recipeId?: string, areaResample = false, rgb6 = false,
+  quality?: number, sharpChroma = false, filter?: RasterDerivativeFilter, recipeId?: string, areaResample = false, rgb6 = false, localityWebp = false,
 ): Promise<
   | { readonly ok: true; readonly recipe: CarrierDerivativeRecipe; readonly receipt: IllustrationDerivativeCliReceiptV1 }
   | { readonly ok: false; readonly code: string }
@@ -445,10 +446,14 @@ export async function exportSceneWebp(
   try {
     const outputPath = resolvedPath(cwd, output, "OUTPUT_TARGET_INVALID");
     await assertOutputAbsent(outputPath);
-    const { recipe, output: encoded, receipt } = areaResample
-      ? await renderSceneWebpArea(source, { width, height, rgb6, ...(quality === undefined ? {} : { quality }),
-        ...(recipeId === undefined ? {} : { recipeId }) })
-      : await renderSceneWebp(source, width, height, quality, sharpChroma, filter, recipeId);
+    if (localityWebp && (width !== 512 || height !== 768 || quality !== undefined
+        || sharpChroma || filter !== undefined || areaResample || rgb6)) fail("INVALID_RECIPE");
+    const { recipe, output: encoded, receipt } = localityWebp
+      ? await renderSceneWebpLocality(source, recipeId)
+      : areaResample
+        ? await renderSceneWebpArea(source, { width, height, rgb6, ...(quality === undefined ? {} : { quality }),
+          ...(recipeId === undefined ? {} : { recipeId }) })
+        : await renderSceneWebp(source, width, height, quality, sharpChroma, filter, recipeId);
     await publishOutput(outputPath, encoded.bytes);
     return { ok: true, recipe, receipt };
   } catch (error) {

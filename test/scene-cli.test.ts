@@ -47,6 +47,48 @@ function capture() {
   };
 }
 
+describe("locality WebP argument validation", () => {
+  const fixed = ["--locality-webp", "--output-width", "512"];
+  const invalid = [
+    ["--locality-webp"],
+    ["--locality-webp", "--output-width", "384"],
+    [...fixed, "--locality-webp"],
+    [...fixed, "--quality", "100"],
+    [...fixed, "--resize-filter", "Mitchell"],
+    [...fixed, "--resample", "area"],
+    [...fixed, "--rgb6"],
+    [...fixed, "--sharp-chroma"],
+  ];
+  it.each(invalid.map(flags => ({ flags })))("rejects incompatible flags before opening input ($flags)", async ({ flags }) => {
+    const dir = await makeTestDir();
+    const run = capture();
+    expect(await runSceneCli(["export-webp", "missing.svg", ...flags, "--expect-svg-digest",
+      `sha256:${"a".repeat(64)}`, "--output", "out.webp", "--json"], dir, run.io)).toBe(1);
+    expect(JSON.parse(run.stdout())).toMatchObject({ status: "error", diagnostics: [{ code: "USAGE_ERROR" }] });
+    expect(await readdir(dir)).toEqual([]);
+  });
+  it("rejects an undersized viewBox raster before export", async () => {
+    const dir = await makeTestDir();
+    const compiled = compileScene({
+      schema: "tfsb.vector-scene-v1", compatibility: 1, compilerLevel: 1, profile: "illustration",
+      artboard: { width: 1024, height: 1536, viewBox: [0, 0, 256, 384], policy: "contain" },
+      accessibility: { mode: "decorative" },
+      elements: [{ type: "path", id: "ink", d: "M 4 5 L 23 11 L 11 89 Z",
+        presentation: { fill: { type: "solid", color: "#6366ff" } } }],
+    }, { compactPaths: true });
+    if (!compiled.ok) throw new Error("Expected canonical SVG fixture.");
+    const bytes = Buffer.from(compiled.value.svg);
+    await writeFile(join(dir, "source.svg"), bytes);
+    const run = capture();
+    expect(await runSceneCli(["export-webp", "source.svg", "--expect-svg-digest", computeSha256(bytes),
+      "--viewbox-size", "--locality-webp", "--output-width", "512", "--output", "out.webp", "--json"],
+    dir, run.io)).toBe(1);
+    expect(JSON.parse(run.stdout())).toMatchObject({ status: "error", diagnostics: [{ code: "SCENE_WEBP_SIZE_INVALID" }] });
+    expect(await readdir(dir)).toEqual(["source.svg"]);
+  });
+
+});
+
 describe("fine-alpha trace admission", () => {
   const required = ["--native-detail", "--preserve-alpha"];
   const rejected = [

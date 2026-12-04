@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { deflateSync, inflateSync } from "node:zlib";
 import { access, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
@@ -23,6 +24,7 @@ import {
   renderRasterDerivative,
   renderSceneWebp,
   renderSceneWebpArea,
+  renderSceneWebpLocality,
   renderSceneWebpWithNixMagick,
   verifyRasterDerivativeOutput,
   supportsImageMagickFormat,
@@ -791,5 +793,55 @@ describe("Area PNG handoff structure", () => {
       .toThrow(expect.objectContaining({ code: "PROCESS_OUTPUT_LIMIT" }));
     expect(() => encodeAreaPng(Uint8Array.of(10, 15, 20), 1, 1))
       .toThrow(expect.objectContaining({ code: "SOURCE_INVALID" }));
+  });
+});
+
+describe("locality WebP recipe", () => {
+  it("rounds opaque interiors, keeps alpha transitions, and replays the exact VP8L bytes", async ({ skip }) => {
+    const capability = await probeMagickDerivativeCapability();
+    if (!capability.available) { skip("Fixed ImageMagick capability unavailable on this runtime."); return; }
+    const width = 512;
+    const height = 768;
+    const rgba = new Uint8Array(width * height * 4);
+    const pixel = (x: number, y: number) => (y * width + x) * 4;
+    for (let y = 10; y <= 40; y += 1) {
+      for (let x = 10; x <= 40; x += 1) rgba.set([99, 102, 255, 255], pixel(x, y));
+    }
+    rgba.set([127, 113, 241, 64], pixel(41, 20));
+    const source = encodeAreaPng(rgba, width, height);
+    const { recipe, output, receipt } = await renderSceneWebpLocality(source);
+    expect(recipe).toMatchObject({
+      schemaVersion: 5, recipeId: "scene-webp-locality", sourceSha256: computeSha256(source),
+      output: { width, height, quality: 100, method: 5, filter: "Mitchell", encoding: "opaque-rgb4-nearest-ties-down-vp8l-v1" },
+    });
+    expect(receipt.alpha).toBe("has-alpha");
+    expect(inspectRasterDerivativePayload(output.bytes, "image/webp", true)).toMatchObject({ width, height });
+    const pixels = execFileSync("magick", ["webp:-", "-depth", "8", "rgba:-"], { input: output.bytes, maxBuffer: rgba.byteLength, timeout: 15_000 });
+    const resized = execFileSync("magick", ["png:-", "-colorspace", "sRGB", "-filter", "Mitchell",
+      "-resize", "512x768", "-gravity", "center", "-background", "none", "-extent", "512x768",
+      "-strip", "-depth", "8", "rgba:-"], { input: source, maxBuffer: rgba.byteLength, timeout: 15_000 });
+    expect([...pixels.subarray(pixel(20, 20), pixel(20, 20) + 4)]).toEqual([100, 100, 255, 255]);
+    let preservedBoundary = false;
+    let preservedTranslucency = false;
+    for (let x = 36; x <= 44; x += 1) {
+      const i = pixel(x, 20);
+      expect(pixels[i + 3]).toBe(resized[i + 3]);
+      if (resized[i + 3] !== 255 || resized[i + 7] !== 255) {
+        expect(pixels.subarray(i, i + 4)).toEqual(resized.subarray(i, i + 4));
+        preservedBoundary ||= resized[i + 3] === 255;
+        preservedTranslucency ||= resized[i + 3]! > 0 && resized[i + 3]! < 255;
+      }
+    }
+    expect(preservedBoundary && preservedTranslucency).toBe(true);
+    expect(validateCarrierDerivativeRecipe(recipe)).toEqual(recipe);
+    expect(bindCarrierComparisonProcessor(recipe, recipe.processor)).toEqual(recipe);
+    expect((await renderCarrierDerivative(source, recipe)).bytes).toEqual(output.bytes);
+    expect(() => validateRasterDerivativeRecipe(recipe)).toThrow();
+    expect(() => validateCarrierDerivativeRecipe({ ...recipe, output: { ...recipe.output, encoding: "unknown" } })).toThrow();
+    expect(() => validateCarrierDerivativeRecipe({ ...recipe, output: { ...recipe.output, method: 6 } })).toThrow();
+    expect(() => validateCarrierDerivativeRecipe({ ...recipe, unexpected: true })).toThrow();
+    expect(() => validateCarrierDerivativeRecipe({ ...recipe, recipeId: "different-name" })).toThrow();
+    await expect(renderCarrierDerivative(tinyPng(), recipe)).rejects.toMatchObject({ code: "SOURCE_CHECKSUM_MISMATCH" });
+    await expect(renderSceneWebpLocality(tinyPng())).rejects.toMatchObject({ code: "SOURCE_INVALID" });
   });
 });
