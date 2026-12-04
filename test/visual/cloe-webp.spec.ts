@@ -153,6 +153,12 @@ test("transparent editable SVG preserves alpha in Standard and Sharp WebP", asyn
     await scene(["revise", "split-source.json", "--expect-scene-digest",
       `sha256:${createHash("sha256").update(source).digest("hex")}`,
       "--edits", "split-edit.json", "--output", "split-result.json"]);
+    const revisedScene = JSON.parse(await readFile(info.outputPath("split-result.json"), "utf8"));
+    expect(revisedScene.elements).toMatchObject([
+      { id: "details", d: "M 40 12 h 16 v 72 h -16 Z" },
+      { id: "details-left", d: "M 8 12 H 24 V 84 H 8 Z" },
+      { id: "veil" },
+    ]);
     for (const name of ["split-source", "split-result"]) {
       await scene(["compile", `${name}.json`, "--illustration-source", "--output", `${name}.svg`]);
       const body = await readFile(info.outputPath(`${name}.svg`));
@@ -161,6 +167,7 @@ test("transparent editable SVG preserves alpha in Standard and Sharp WebP", asyn
     }
     const original = await render(page, "/split-source.svg", width, height, null);
     const revised = await render(page, "/split-result.svg", width, height, null);
+    expect(original[(48 * width + 3) * 4 + 3]).toBe(0);
     expect(original[(48 * width + 32) * 4 + 3]).toBe(128);
     expect(original[(48 * width + 16) * 4 + 3]).toBe(255);
     expect(revised.equals(original)).toBe(true);
