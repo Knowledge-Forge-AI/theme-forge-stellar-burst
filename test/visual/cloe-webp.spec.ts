@@ -134,6 +134,38 @@ test("transparent editable SVG preserves alpha in Standard and Sharp WebP", asyn
   expect(([[0, 0], [8, 24], [24, 24], [31, 47]] as const).map(([x, y]) =>
     mobilePixels[(y * 32 + x) * 4 + 3])).toEqual([0, 128, 255, 0]);
 
+  await test.step("Splitting disconnected contours preserves transparent artwork", async () => {
+    const source = Buffer.from(JSON.stringify({
+      schema: "tfsb.vector-scene-v1", compatibility: 1, compilerLevel: 1, profile: "illustration",
+      artboard: { width, height, viewBox: [0, 0, width, height] },
+      accessibility: { mode: "decorative" },
+      elements: [
+        { type: "path", id: "details", d: "M 8 12 H 24 V 84 H 8 Z m 32 0 h 16 v 72 h -16 Z",
+          presentation: { fill: { type: "solid", color: "#631a67" } } },
+        { type: "path", id: "veil", d: "M 12 36 H 52 V 60 H 12 Z",
+          presentation: { fill: { type: "solid", color: "#3060e0" }, fillOpacity: 0.5 } },
+      ],
+    }));
+    await writeFile(info.outputPath("split-source.json"), source);
+    await writeFile(info.outputPath("split-edit.json"), JSON.stringify({
+      splitPath: { id: "details", newId: "details-left", cutX: 32 },
+    }));
+    await scene(["revise", "split-source.json", "--expect-scene-digest",
+      `sha256:${createHash("sha256").update(source).digest("hex")}`,
+      "--edits", "split-edit.json", "--output", "split-result.json"]);
+    for (const name of ["split-source", "split-result"]) {
+      await scene(["compile", `${name}.json`, "--illustration-source", "--output", `${name}.svg`]);
+      const body = await readFile(info.outputPath(`${name}.svg`));
+      await page.route(`http://alpha.test/${name}.svg`, route =>
+        route.fulfill({ contentType: "image/svg+xml", body }));
+    }
+    const original = await render(page, "/split-source.svg", width, height, null);
+    const revised = await render(page, "/split-result.svg", width, height, null);
+    expect(original[(48 * width + 32) * 4 + 3]).toBe(128);
+    expect(original[(48 * width + 16) * 4 + 3]).toBe(255);
+    expect(revised.equals(original)).toBe(true);
+  });
+
   await test.step("Locality WebP preserves translucent pixels at delivery size", async () => {
     const localityWidth = 512, localityHeight = 768;
     await writeFile(info.outputPath("locality-source.json"), JSON.stringify({
