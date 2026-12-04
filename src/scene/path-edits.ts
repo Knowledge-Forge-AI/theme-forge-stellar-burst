@@ -1,4 +1,5 @@
 import { DiagnosticError, diagnostic } from "../diagnostics.js";
+import { partitionSceneElements } from "./path-canonical.js";
 import { canonicalizeSceneRevision } from "./compile.js";
 import type { Result, SceneElement, VectorScene } from "./types.js";
 
@@ -13,6 +14,10 @@ export function reviseScene(source: unknown, edits: unknown): Result<string> {
 function applyEdits(scene: VectorScene, edits: unknown, authoredElementCount: number): unknown {
   if (edits !== null && typeof edits === "object" && !Array.isArray(edits)) {
     const request = edits as Record<string, unknown>;
+    if (Object.hasOwn(request, "splitPath")) {
+      if (Object.keys(request).length !== 1) invalidEdits("Provide exactly one splitPath operation.");
+      return partitionSceneElements(scene, request["splitPath"]);
+    }
     const operations = ["removeGroup", "replaceGroup", "appendGroup"] as const;
     const operation = operations.find(key => Object.hasOwn(request, key));
     if (operation !== undefined) {
