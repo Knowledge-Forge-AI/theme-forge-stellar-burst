@@ -133,6 +133,81 @@ test("transparent editable SVG preserves alpha in Standard and Sharp WebP", asyn
   // Sample the flat bands and the far margin outside the Lanczos edge.
   expect(([[0, 0], [8, 24], [24, 24], [31, 47]] as const).map(([x, y]) =>
     mobilePixels[(y * 32 + x) * 4 + 3])).toEqual([0, 128, 255, 0]);
+
+  await test.step("Locality WebP preserves translucent pixels at delivery size", async () => {
+    const localityWidth = 512, localityHeight = 768;
+    await writeFile(info.outputPath("locality-source.json"), JSON.stringify({
+      schema: "tfsb.vector-scene-v1", compatibility: 1, compilerLevel: 1, profile: "illustration",
+      artboard: { width: 1024, height: 1536, viewBox: [0, 0, 1024, 1536] },
+      accessibility: { mode: "decorative" },
+      elements: [
+        { type: "path", id: "opaque-band", d: "M 51 163 H 499 V 1261 H 51 Z",
+          presentation: { fill: { type: "solid", color: "#631a67" } } },
+        { type: "path", id: "translucent-band", d: "M 499 163 H 901 V 1261 H 499 Z",
+          presentation: { fill: { type: "solid", color: "#3060e0" }, fillOpacity: 0.5 } },
+      ],
+    }));
+    const compiled = await scene(["compile", "locality-source.json", "--illustration-source", "--output", "locality-source.svg"]);
+    async function renderExport(filename: string, options: string[]) {
+      const proof = await scene([
+        "export-webp", "locality-source.svg", "--expect-svg-digest", compiled.receipt.svgDigest,
+        "--output-width", String(localityWidth), ...options, "--output", filename,
+      ]);
+      const webp = await readFile(info.outputPath(filename));
+      expect(proof).toMatchObject({
+        svgDigest: compiled.receipt.svgDigest,
+        receipt: {
+          width: localityWidth, height: localityHeight, alpha: "has-alpha",
+          outputSha256: `sha256:${createHash("sha256").update(webp).digest("hex")}`,
+        },
+      });
+      expect(webp.toString("ascii", 12, 16)).toBe("VP8L");
+      await page.route(`http://alpha.test/${filename}`, route =>
+        route.fulfill({ contentType: "image/webp", body: webp }));
+      return { proof, pixels: await render(page, `/${filename}`, localityWidth, localityHeight, null) };
+    }
+    const control = await renderExport("locality-alpha-control.webp", ["--resize-filter", "Mitchell", "--quality", "100"]);
+    const locality = await renderExport("locality-alpha.webp", ["--locality-webp"]);
+    expect(locality.proof).toMatchObject({
+      pngDigest: control.proof.pngDigest,
+      recipe: { schemaVersion: 5, output: { encoding: "opaque-rgb4-nearest-ties-down-vp8l-v1" } },
+    });
+    expect(alpha(locality.pixels)).toEqual(alpha(control.pixels));
+
+    let partialPixels = 0, opaqueEdgePixels = 0, changedOpaqueInteriorPixels = 0;
+    let protectedColorDifferences = 0, maxOpaqueChange = 0;
+    const stride = localityWidth * 4;
+    for (let y = 1; y < localityHeight - 1; y += 1) {
+      for (let x = 1; x < localityWidth - 1; x += 1) {
+        const offset = y * stride + x * 4;
+        const opacity = control.pixels.readUInt8(offset + 3);
+        if (opacity === 0) continue;
+        const opaque = opacity === 255;
+        const touchesTransparency = [-4, 4, -stride, stride].some(delta =>
+          control.pixels.readUInt8(offset + delta + 3) !== 255);
+        if (!opaque) partialPixels += 1;
+        if (opaque && touchesTransparency) opaqueEdgePixels += 1;
+        const change = Math.max(...[0, 1, 2].map(channel =>
+          Math.abs(control.pixels.readUInt8(offset + channel) - locality.pixels.readUInt8(offset + channel))));
+        if (!opaque || touchesTransparency) {
+          if (change > 0) protectedColorDifferences += 1;
+        } else {
+          if (change > 0) changedOpaqueInteriorPixels += 1;
+          maxOpaqueChange = Math.max(maxOpaqueChange, change);
+        }
+      }
+    }
+    expect(partialPixels).toBeGreaterThan(0);
+    expect(opaqueEdgePixels).toBeGreaterThan(0);
+    expect(protectedColorDifferences).toBe(0);
+    expect(changedOpaqueInteriorPixels).toBeGreaterThan(0);
+    expect(maxOpaqueChange).toBeLessThanOrEqual(2);
+    await info.attach("locality-alpha-proof", {
+      body: JSON.stringify({ partialPixels, opaqueEdgePixels, protectedColorDifferences,
+        changedOpaqueInteriorPixels, maxOpaqueChange, control: control.proof.receipt, locality: locality.proof.receipt }),
+      contentType: "application/json",
+    });
+  });
 });
 
 test("Cloe line refinement survives SVG reopen and repeatable WebP delivery", async ({ page }, info) => {
