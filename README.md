@@ -273,6 +273,17 @@ position relative to other layers. Use
 `--expect-scene-digest` with the reviewed scene's input digest to reject an
 edit against stale source.
 
+To find safe cuts before editing, run:
+
+```sh
+tfsb scene inspect reopened.scene.json --split-candidates trace-detail-1139 --json
+```
+
+Inspection reports the number of usable gaps in each direction and up to
+16 of the widest. Each candidate includes an inclusive integer range, its
+recommended coordinate and the contour counts on both sides. Use the
+reported `inputSceneDigest` with `scene revise --expect-scene-digest`.
+
 ## New-project quick start
 
 1. **Import** an archive of vector assets into your project:

@@ -1365,6 +1365,90 @@ describe("tfsb scene CLI integration", () => {
       expect(envelope.data?.valid).toBe(true);
       expect(envelope.data?.receipt).toBeDefined();
       expect(envelope.data?.metrics).toBeDefined();
+      expect(envelope.data).not.toHaveProperty("splitCandidates");
+    });
+
+    const ink = {
+      type: "path", id: "ink", presentation: { fill: { type: "solid", color: "#161616" } },
+    };
+
+    it("offers strict gaps on both axes that the existing revision accepts", async () => {
+      const dir = await makeTestDir();
+      const d = "M 30 30 h 5 v 5 h -5 Z m -30 -30 h 10 v 10 h -10 Z M 5 5 H 18 V 18 H 5 Z";
+      const original = JSON.stringify({ ...sampleValidScene, elements: [{ ...ink, d }] });
+      await writeFile(join(dir, "scene.json"), original);
+      const preview = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, preview.io)).toBe(0);
+      const { splitCandidates, inputSceneDigest } = JSON.parse(preview.stdout()).data;
+      const gap = { available: 1, candidates: [{ coordinate: 24, range: [19, 29], beforeContours: 2, afterContours: 1 }] };
+      expect(splitCandidates).toEqual({ pathId: "ink", vertical: gap, horizontal: gap });
+      expect(await readdir(dir)).toEqual(["scene.json"]);
+
+      for (const [direction, axis] of [["vertical", "cutX"], ["horizontal", "cutY"]] as const) {
+        const { coordinate } = splitCandidates[direction].candidates[0];
+        await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath: { id: "ink", newId: "new-ink", [axis]: coordinate } }));
+        const edit = capture();
+        expect(await runSceneCli(["revise", "scene.json", "--edits", "edits.json", "--expect-scene-digest",
+          inputSceneDigest, "--output", "revised.json", "--dry-run", "--json"], dir, edit.io)).toBe(0);
+        expect(JSON.parse(edit.stdout()).status).toBe("ok");
+        await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+    });
+
+    it("keeps the widest gaps within the suggestion cap and reports the full count", async () => {
+      const dir = await makeTestDir();
+      const d = Array.from({ length: 20 }, (_, index) => `M ${index === 19 ? 83 : index * 3} 0 h 1 v 1 h -1 Z`).join(" ");
+      await writeFile(join(dir, "scene.json"), JSON.stringify({ ...sampleValidScene, elements: [{ ...ink, d }] }));
+      const preview = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, preview.io)).toBe(0);
+      const { vertical, horizontal } = JSON.parse(preview.stdout()).data.splitCandidates;
+      expect(vertical.available).toBe(19);
+      expect(vertical.candidates).toHaveLength(16);
+      expect(vertical.candidates.slice(0, 2)).toEqual([
+        { coordinate: 69, range: [56, 82], beforeContours: 19, afterContours: 1 },
+        { coordinate: 2, range: [2, 2], beforeContours: 1, afterContours: 19 },
+      ]);
+      expect(horizontal).toEqual({ available: 0, candidates: [] });
+    });
+
+    it.each([false, true])("omits cuts that would overflow either expanded path (mirrored %s)", async (mirrored) => {
+      const dir = await makeTestDir();
+      const d = mirrored
+        ? `M100 0${"h-1h1".repeat(5000)}Z M96 4${"h-1h1".repeat(5000)}Z M0 100h1v1h-1Z`
+        : `M0 0${"h1h-1".repeat(5000)}Z M4 4${"h1h-1".repeat(5000)}Z M100 100h1v1h-1Z`;
+      await writeFile(join(dir, "scene.json"), JSON.stringify({ ...sampleValidScene, elements: [{ ...ink, d }] }));
+      const preview = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, preview.io)).toBe(0);
+      const { splitCandidates, inputSceneDigest } = JSON.parse(preview.stdout()).data;
+      const usable = mirrored
+        ? { coordinate: 97, range: [97, 98], beforeContours: 2, afterContours: 1 }
+        : { coordinate: 2, range: [2, 3], beforeContours: 1, afterContours: 2 };
+      expect(splitCandidates.vertical).toEqual({ available: 1, candidates: [usable] });
+      const dryRun = async (cutX: number) => {
+        await writeFile(join(dir, "edit.json"), JSON.stringify({ splitPath: { id: "ink", newId: "ink-left", cutX } }));
+        return runSceneCli(["revise", "scene.json", "--edits", "edit.json", "--expect-scene-digest",
+          inputSceneDigest, "--output", "split.json", "--dry-run", "--json"], dir, capture().io);
+      };
+      expect(await dryRun(mirrored ? 48 : 52)).not.toBe(0);
+      expect(await dryRun(usable.coordinate)).toBe(0);
+      await expect(access(join(dir, "split.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it.each([
+      { d: "M 0 0 H 8 V 8 H 0 Z M 9 0 H 16 V 8 H 9 Z", id: "ink", status: "ok" },
+      { d: "M 0 0 L 8 8 H 0 Z M 12 0 H 16 V 8 H 12 Z", id: "ink", status: "error" },
+      { d: "M 0 0 H 8 V 8 H 0 Z M 12 0 H 16 V 8 H 12 Z", id: "missing", status: "error" },
+    ])("handles adjacent or ineligible geometry for $id", async ({ d, id, status }) => {
+      const dir = await makeTestDir();
+      await writeFile(join(dir, "scene.json"), JSON.stringify({ ...sampleValidScene, elements: [{ ...ink, d }] }));
+      const preview = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", id, "--json"], dir, preview.io))
+        .toBe(status === "ok" ? 0 : 1);
+      const result = JSON.parse(preview.stdout());
+      expect(result.status).toBe(status);
+      if (status === "ok") expect(result.data.splitCandidates.vertical.available).toBe(0);
+      else expect(result.diagnostics[0].code).toBe("SCENE_INVALID_PATH_EDITS");
     });
 
     it("rejects --force and unrelated flags for inspect", async () => {
