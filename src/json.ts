@@ -15,6 +15,7 @@ import type { NormalizationLedgerV1 } from "./normalization-ledger.js";
 import type { NormalizationPolicyIdentityV1 } from "./normalization-policy.js";
 import type { Diagnostic } from "./types.js";
 import type { SceneMetrics, SceneReceipt, VectorScene } from "./scene/types.js";
+import type { PathSplitCandidates } from "./scene/path-canonical.js";
 import type { IllustrationDerivativeCliReceiptV1 } from "./illustration/derivative-cli.js";
 import type { CarrierDerivativeRecipe } from "./illustration/derivative.js";
 
@@ -153,6 +154,7 @@ export interface SceneInspectJsonData {
   readonly receipt: SceneReceipt;
   readonly warnings: readonly string[];
   readonly scene: VectorScene;
+  readonly splitCandidates?: PathSplitCandidates;
 }
 
 export interface SceneCompileJsonData {

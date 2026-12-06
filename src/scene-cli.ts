@@ -40,13 +40,14 @@ import {
 } from "./scene/index.js";
 import { canonicalJsonStringify } from "./scene/canonical.js";
 import { validateCanonicalSceneSvg } from "./scene/import-svg.js";
+import { suggestPathSplits } from "./scene/path-canonical.js";
 import { reviseScene } from "./scene/path-edits.js";
 import { SCENE_LIMITS } from "./scene/constants.js";
 import { MAX_TRACE_SOURCE_PIXELS } from "./scene/trace-raster.js";
 
 export const SCENE_USAGE = `Usage:
   tfsb scene validate <json> [--json]
-  tfsb scene inspect <json> [--compact-paths] [--json]
+  tfsb scene inspect <json> [--compact-paths] [--split-candidates <path-id>] [--json]
   tfsb scene compile <json> --output <absent.svg> [--palette <json>] [--compact-paths] [--illustration-source] [--dry-run] [--json]
   tfsb scene rasterize <reviewed.svg> --svg-source --expect-svg-digest <sha256:hex> --output <absent.png> [--compact-paths] [--viewbox-size] [--json]
   tfsb scene rasterize <json> --output <absent.png> [--palette <json>] [--compact-paths] [--expect-svg-digest <sha256:hex>] [--json]
@@ -72,6 +73,7 @@ Options:
   --reserve-elements    Leave room for authored edits in a transparent or dense-palette trace
   --exclude-detail <file>  Omit native detail cells inside a convex source-pixel polygon
   --compact-paths       Remove optional SVG path spacing when compiling
+  --split-candidates    Show cut coordinates for one eligible illustration path
   --illustration-source  Limit compiled SVG for illustration export to 16,000,000 bytes
   --svg-source          Use exact reviewed canonical SVG bytes for render or import
   --viewbox-size        Rasterize reviewed SVG at its whole-pixel viewBox size
@@ -99,6 +101,7 @@ interface ParsedSceneArgs {
   readonly output?: string | undefined;
   readonly palette?: string | undefined;
   readonly edits?: string | undefined;
+  readonly splitCandidates?: string;
   readonly compactPaths?: boolean;
   readonly illustrationSource?: boolean;
   readonly svgSource?: boolean;
@@ -187,6 +190,7 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
   let expectedSvgDigest: string | undefined;
   let expectedSceneDigest: string | undefined;
   let edits: string | undefined;
+  let splitCandidates: string | undefined;
   let dryRun = false;
   let compactPaths = false;
   let illustrationSource = false;
@@ -296,6 +300,16 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
       }
       fineAlpha = true;
       i += 1;
+      continue;
+    }
+
+    if (arg === "--split-candidates") {
+      const next = rest[i + 1];
+      if (action !== "inspect" || splitCandidates !== undefined || !next || next.startsWith("--")) {
+        return { action, dryRun, json, error: "Use --split-candidates once with scene inspect and a path ID." };
+      }
+      splitCandidates = next;
+      i += 2;
       continue;
     }
 
@@ -598,6 +612,7 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
     output,
     palette,
     edits,
+    ...(splitCandidates === undefined ? {} : { splitCandidates }),
     compactPaths,
     illustrationSource,
     svgSource,
@@ -1113,6 +1128,9 @@ export async function runSceneCli(
       }
 
       const inputSceneDigest = `sha256:${createHash("sha256").update(inputBytes).digest("hex")}`;
+      const splits = parsed.splitCandidates === undefined
+        ? undefined
+        : suggestPathSplits(result.value.scene, parsed.splitCandidates);
       if (jsonMode) {
         const data: SceneInspectJsonData = {
           schema: "tfsb.scene-result-v1",
@@ -1124,6 +1142,7 @@ export async function runSceneCli(
           receipt: result.value.receipt,
           warnings: result.value.warnings,
           scene: result.value.scene,
+          ...(splits === undefined ? {} : { splitCandidates: splits }),
         };
         return emitJson(io, "ok", 0, "Scene inspection completed.", [], data);
       }
@@ -1143,6 +1162,14 @@ export async function runSceneCli(
       );
       for (const warning of result.value.warnings) {
         io.stdout(`  warning: ${warning}\n`);
+      }
+      if (splits !== undefined) {
+        io.stdout(`  split path: ${splits.pathId}\n`);
+        for (const direction of ["vertical", "horizontal"] as const) {
+          const { available, candidates } = splits[direction];
+          const coordinates = candidates.map(item => item.coordinate).join(", ");
+          io.stdout(`  ${direction} cuts (${available} available): ${coordinates || "none"}\n`);
+        }
       }
       return 0;
     }
