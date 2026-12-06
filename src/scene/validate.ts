@@ -8,6 +8,8 @@ import {
   canonicalPathWithCount,
   compactCanonicalPathData,
   compactCanonicalPathOperands,
+  encodeAdjacentContourPaths,
+  isContourPairGroup,
   countCanonicalPathSegments as countPathSegments,
   mapScenePaths,
 } from "./path-canonical.js";
@@ -660,6 +662,24 @@ export function validateAccessibility(
 /**
  * Validate an authored element and its subtree.
  */
+function validateContourPairs(
+  elements: readonly SceneElement[], ctx: DiagnosticContext, location: string, eligible: boolean,
+): void {
+  for (const [index, element] of elements.entries()) {
+    const childLocation = `${location}[${index}]`;
+    if (element.type === "path" && element.contourPair !== undefined &&
+        (!eligible || encodeAdjacentContourPaths(element, elements[index + 1]) === undefined)) {
+      fail(ctx, "SCENE_INVALID_CONTOUR_PAIR",
+        "Contour pair requires adjacent separated paths with identical solid paint in an illustration.",
+        `${childLocation}.contourPair`);
+    }
+    if (element.type === "group") {
+      validateContourPairs(element.children, ctx, `${childLocation}.children`, eligible && isContourPairGroup(element));
+    }
+  }
+}
+
+
 function validateElement(
   raw: unknown,
   ctx: DiagnosticContext,
@@ -751,7 +771,7 @@ function validateElement(
 
   switch (type) {
     case "path": {
-      assertAllowedKeys(obj, ["type", "id", "presentation", "transform", "bounds", "d"], ctx, location);
+      assertAllowedKeys(obj, ["type", "id", "presentation", "transform", "bounds", "d", "contourPair"], ctx, location);
       const d = obj["d"];
       if (typeof d !== "string") {
         fail(ctx, "SCENE_INVALID_PATH_DATA", "path d must be a string.", `${location}.d`);
@@ -770,7 +790,20 @@ function validateElement(
         state.pathSegmentCounts.set(d, segs);
       }
       state.pathSegmentCount += segs;
-      return { type: "path", ...base, d };
+      const rawPair = obj["contourPair"];
+      if (rawPair === undefined) return { type: "path", ...base, d };
+      const pairLocation = `${location}.contourPair`;
+      if (typeof rawPair !== "object" || rawPair === null || Array.isArray(rawPair)) {
+        fail(ctx, "SCENE_INVALID_CONTOUR_PAIR", "Contour pair must be an object.", pairLocation);
+      }
+      const pair = rawPair as Record<string, unknown>;
+      assertAllowedKeys(pair, ["id", "axis", "cut"], ctx, pairLocation);
+      const { id: splitId, axis, cut } = pair;
+      if (typeof splitId !== "string" || !isLocalId(splitId) || (axis !== "x" && axis !== "y") ||
+          typeof cut !== "number" || !Number.isSafeInteger(cut)) {
+        fail(ctx, "SCENE_INVALID_CONTOUR_PAIR", "Contour pair requires a local ID, axis and integer cut.", pairLocation);
+      }
+      return { type: "path", ...base, d, contourPair: { id: splitId, axis, cut } };
     }
 
     case "rect": {
@@ -2082,6 +2115,13 @@ function validateScenePaths(
     const elements = rawElements.map((el, idx) =>
       validateElement(el, ctx, `$.elements[${idx}]`, 1, state, tokenBindings, definedGradients),
     );
+
+    const layout = root["layout"];
+    validateContourPairs(elements, ctx, "$.elements", profile === "illustration" &&
+      (layout === undefined || Array.isArray(layout) && layout.length === 0));
+    for (const [index, symbol] of symbolDefs.entries()) {
+      validateContourPairs(symbol.elements, ctx, `$.definitions.symbols[${index}].elements`, false);
+    }
 
     // 5. Post-expansion accounting, symbol cycle detection, and ceiling enforcement
     const symbolCosts = computeSymbolCosts(symbolDefs, ctx, state.pathSegmentCounts);

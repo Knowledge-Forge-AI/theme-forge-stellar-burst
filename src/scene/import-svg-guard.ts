@@ -1,5 +1,6 @@
 import type { Element } from "@xmldom/xmldom";
 import { SCENE_LIMITS } from "./constants.js";
+import { CONTOUR_PAIR_ATTRIBUTE } from "./path-canonical.js";
 
 // Limit ceilings per TFSB62A specification
 export const MAX_INPUT_BYTES = 8 * 1024 * 1024; // 8 MiB
@@ -109,7 +110,9 @@ export interface ImportFindings {
 }
 
 /** Freeze the translator's closed semantics before any conversion may omit data. */
-export function inspectImportSemantics(root: Element, findings: ImportFindings, maxPathBytes: number = SCENE_LIMITS.maxPathBytes): void {
+export function inspectImportSemantics(
+  root: Element, findings: ImportFindings, maxPathBytes: number = SCENE_LIMITS.maxPathBytes, reviewedContourPairs = false,
+): void {
   const ids = new Map<string, Element>();
   const elements = [root, ...Array.from(root.getElementsByTagName("*"))];
   for (const el of elements) {
@@ -134,6 +137,7 @@ export function inspectImportSemantics(root: Element, findings: ImportFindings, 
     const allowed = new Set(["id", ...(ALLOWED_GEOMETRY[tag] ?? [])]);
     if (tag === "svg" || ARTWORK_TAGS.has(tag)) for (const a of ALLOWED_PRESENTATION) allowed.add(a);
     if (ARTWORK_TAGS.has(tag)) allowed.add("transform");
+    if (reviewedContourPairs && tag === "path") allowed.add(CONTOUR_PAIR_ATTRIBUTE);
     for (const attr of Array.from(el.attributes)) {
       const name = attr.name, value = attr.value.trim();
       if (name === "xml:base" || attr.localName === "base" && attr.namespaceURI === "http://www.w3.org/XML/1998/namespace") findings.unsafe.add("UNSAFE_XML_BASE");

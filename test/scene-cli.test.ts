@@ -14,6 +14,7 @@ import {
   decodeWebpForTrace, probeMagickDerivativeCapability, renderRasterDerivative, validateRasterDerivativeAreaRecipe, validateRasterDerivativeRecipe, verifyRasterDerivativeOutput,
 } from "../src/illustration/derivative.js";
 import { resolvePreset } from "../src/scene/constants.js";
+import { compactCanonicalPathOperands, decodeContourPair, encodeContourPair } from "../src/scene/path-canonical.js";
 import type { JsonResultEnvelope, SceneJsonData, SceneValidateJsonData, SceneWebpJsonData } from "../src/json.js";
 import { compileScene, traceRasterScene } from "../src/scene/index.js";
 import { rgbaPng } from "./brand/raster-test-helper.js";
@@ -46,6 +47,71 @@ function capture() {
     stderr: () => stderr,
   };
 }
+
+describe("compound contour metadata", () => {
+  const pair = {
+    retained: { id: "lower", d: "M 0 12 Q 4 16 8 12 Z" },
+    split: { id: "upper", d: "M 0 2 C 3 0 5 0 8 2 Z M 2 2 L 3 3 Z" },
+    axis: "y" as const,
+    cut: 8,
+  };
+
+  it("restores independent IDs and canonical whole paths from one paint operation", () => {
+    const encoded = encodeContourPair(pair);
+    expect(encoded).toEqual({
+      attribute: "1:lower:upper:1:2:y:8",
+      d: "M0 12Q4 16 8 12ZM0 2C3 0 5 0 8 2ZM2 2L3 3Z",
+    });
+    const restored = decodeContourPair("lower", encoded!.attribute, encoded!.d);
+    expect(restored).toEqual({
+      ...pair,
+      retained: { id: "lower", d: "M0 12Q4 16 8 12Z" },
+      split: { id: "upper", d: "M0 2C3 0 5 0 8 2ZM2 2L3 3Z" },
+    });
+    expect(encodeContourPair(restored!)).toEqual(encoded);
+  });
+
+  it("retains canonical paint when fitted source elides signed operand separators", () => {
+    const source = {
+      retained: { id: "right", d: "M70 19q14 -26 28 0q-14 25 -28 0Z" },
+      split: { id: "left", d: "M-3 4L-3 6L-2 5Z" },
+      axis: "x" as const,
+      cut: 57,
+    };
+    const retained = compactCanonicalPathOperands(source.retained.d);
+    const split = compactCanonicalPathOperands(source.split.d);
+    expect(retained).not.toBe(source.retained.d);
+    expect(split).toBe(source.split.d);
+    const canonical = encodeContourPair(source);
+    expect(canonical).toBeDefined();
+    expect(encodeContourPair({
+      ...source, retained: { ...source.retained, d: retained }, split: { ...source.split, d: split },
+    })).toEqual(canonical);
+    expect(decodeContourPair(source.retained.id, canonical!.attribute, canonical!.d)).toEqual(source);
+  });
+
+  it("does not accept IDs, accountings or geometry that cannot round trip", () => {
+    const encoded = encodeContourPair(pair)!;
+    const invalidMetadata = [
+      "2:lower:upper:1:2:y:8",
+      "1:different:upper:1:2:y:8",
+      "1:lower:lower:1:2:y:8",
+      "1:lower:upper\n:1:2:y:8",
+      "1:lower:upper:01:2:y:8",
+      "1:lower:upper:1:1:y:8",
+      "1:lower:upper:2:1:y:8",
+      "1:lower:upper:1:2:x:8",
+      "1:lower:upper:1:2:y:12",
+      "1:lower:upper:1:2:y:8:unexpected",
+    ];
+    for (const attribute of invalidMetadata) {
+      expect(decodeContourPair("lower", attribute, encoded.d)).toBeUndefined();
+    }
+    for (const d of ["", encoded.d + "garbage", encoded.d.replace("ZM", "Zm"), encoded.d.replace("Q4 16", "Q4 7")]) {
+      expect(decodeContourPair("lower", encoded.attribute, d)).toBeUndefined();
+    }
+  });
+});
 
 describe("locality WebP argument validation", () => {
   const fixed = ["--locality-webp", "--output-width", "512"];
@@ -804,6 +870,105 @@ describe("tfsb scene CLI integration", () => {
         "--output", "revised.svg"], dir, capture().io)).toBe(0);
     });
 
+    it.each([false, true])("reopens one paint operation as two editable IDs with compact formatting %s", async (compact) => {
+      const dir = await makeTestDir();
+      const run = (args: string[]) => runCli(["scene", ...args], dir, capture().io);
+      const compactFlags = compact ? ["--compact-paths"] : [];
+      await writeFile(join(dir, "input.json"), JSON.stringify(compoundScene));
+      await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath }));
+      expect(await run(["revise", "input.json", "--edits", "edits.json", "--output", "split.json"])).toBe(0);
+      expect(await run(["compile", "split.json", "--illustration-source", ...compactFlags, "--output", "paired.svg"])).toBe(0);
+      const svg = await readFile(join(dir, "paired.svg"), "utf8");
+      expect(svg).toContain('data-tfsb-contour-parts="1:detail:detail-left:1:1:x:20"');
+      expect(svg).not.toContain('id="detail-left"');
+      const digest = computeSha256(Buffer.from(svg));
+      const reviewedArgs = ["import-svg", "paired.svg", "--svg-source", "--expect-svg-digest", digest];
+      expect(await run([...reviewedArgs, "--output", "reopened.json"])).toBe(0);
+      const reopened = JSON.parse(await readFile(join(dir, "reopened.json"), "utf8"));
+      expect(reopened.elements.slice(0, 2)).toMatchObject([
+        { id: "detail", contourPair: { id: "detail-left", axis: "x", cut: 20 } },
+        { id: "detail-left" },
+      ]);
+      expect(await run(["compile", "reopened.json", "--illustration-source", ...compactFlags, "--output", "roundtrip.svg"])).toBe(0);
+      expect(await readFile(join(dir, "roundtrip.svg"), "utf8")).toBe(svg);
+
+      for (const id of ["detail", "detail-left"]) {
+        const recolor = `recolor-${id}`;
+        await writeFile(join(dir, `${recolor}.edits`), JSON.stringify({ recolorPath: { id, color: "#FF006A" } }));
+        const recolorStatus = capture();
+        const recolorCode = await runCli(["scene", "revise", "reopened.json", "--edits", `${recolor}.edits`, "--output", `${recolor}.json`, "--json"], dir, recolorStatus.io);
+        expect(recolorCode, recolorStatus.stdout()).toBe(0);
+        expect(await run(["compile", `${recolor}.json`, "--illustration-source", ...compactFlags, "--output", `${recolor}.svg`])).toBe(0);
+        const edited = await readFile(join(dir, `${recolor}.svg`), "utf8");
+        expect(edited).not.toContain("data-tfsb-contour-parts");
+        expect(edited).toMatch(new RegExp(`<path id="${id}"[^>]*fill="#FF006A"`));
+        const other = id === "detail" ? "detail-left" : "detail";
+        expect(edited).toMatch(new RegExp(`<path id="${other}"[^>]*fill="#4A90E2"`));
+      }
+      await writeFile(join(dir, "again.edits"), JSON.stringify({ splitPath: { ...splitPath, id: "detail-left", newId: "third" } }));
+      expect(await run(["revise", "reopened.json", "--edits", "again.edits", "--output", "third.json"])).toBe(1);
+      await expect(access(join(dir, "third.json"))).rejects.toMatchObject({ code: "ENOENT" });
+
+      if (compact) {
+        const pairPath = svg.match(/<path id="detail"[^>]*\/>/u)?.[0];
+        expect(pairPath).toBeDefined();
+        for (const body of [pairPath!, `<g id="symbol-group">${pairPath}</g>`]) {
+          const symbolSvg = svg.replace(pairPath!, "").replace("</svg>",
+            `<defs><symbol id="pair-symbol" viewBox="0 0 50 50">${body}</symbol></defs></svg>`);
+          const imported = capture();
+          await writeFile(join(dir, "symbol.svg"), symbolSvg);
+          expect(await runCli(["scene", "import-svg", "symbol.svg", "--svg-source", "--expect-svg-digest",
+            computeSha256(Buffer.from(symbolSvg)), "--output", "unsupported-symbol.json", "--json"], dir, imported.io)).toBe(1);
+          expect(JSON.parse(imported.stdout()).data.reasonCodes).toContain("UNSUPPORTED_CONTOUR_PAIR");
+          await expect(access(join(dir, "unsupported-symbol.json"))).rejects.toMatchObject({ code: "ENOENT" });
+        }
+        expect(await run(["import-svg", "paired.svg", "--output", "unreviewed.json"])).toBe(1);
+        const forbidden = [
+          svg.replace("detail-left:1:1:", "detail:1:1:"),
+          svg.replace("detail-left:1:1:", "rect-1:1:1:"),
+          svg.replace("detail-left:1:1:", "detail-left:1:2:"),
+          svg.replace('data-tfsb-contour-parts=', 'transform="translate(1 0)" data-tfsb-contour-parts='),
+          svg.replace('data-tfsb-contour-parts=', 'stroke="#000000" data-tfsb-contour-parts='),
+          svg.replace('data-tfsb-contour-parts=', 'data-unknown="ignored" data-tfsb-contour-parts='),
+          svg.replace("</svg>", "<style>path:only-child { fill: blue }</style></svg>"),
+        ];
+        for (const [index, changed] of forbidden.entries()) {
+          expect(changed).not.toBe(svg);
+          const file = `unsupported-${index}.svg`;
+          await writeFile(join(dir, file), changed);
+          expect(await run(["import-svg", file, "--svg-source", "--expect-svg-digest", computeSha256(Buffer.from(changed)),
+            "--output", "unsupported.json"])).toBe(1);
+          await expect(access(join(dir, "unsupported.json"))).rejects.toMatchObject({ code: "ENOENT" });
+        }
+      }
+    });
+
+    it("requires each compound host to own its alias in a document with multiple pairs", async () => {
+      const dir = await makeTestDir();
+      const run = (args: string[]) => runCli(["scene", ...args], dir, capture().io);
+      const other = { ...compoundPath, id: "other" };
+      const scene = { ...compoundScene, elements: [compoundPath, other] };
+      await writeFile(join(dir, "input.json"), JSON.stringify(scene));
+      await writeFile(join(dir, "first-edits.json"), JSON.stringify({ splitPath }));
+      await writeFile(join(dir, "second-edits.json"), JSON.stringify({ splitPath: { ...splitPath,
+        id: "other", newId: "other-left" } }));
+      expect(await run(["revise", "input.json", "--edits", "first-edits.json", "--output", "first.json"])).toBe(0);
+      expect(await run(["revise", "first.json", "--edits", "second-edits.json", "--output", "both.json"])).toBe(0);
+      expect(await run(["compile", "both.json", "--illustration-source", "--compact-paths", "--output", "both.svg"])).toBe(0);
+      const svg = await readFile(join(dir, "both.svg"), "utf8");
+      expect(svg.match(/data-tfsb-contour-parts=/g)).toHaveLength(2);
+      expect(await run(["import-svg", "both.svg", "--svg-source", "--expect-svg-digest", computeSha256(Buffer.from(svg)),
+        "--output", "both-reopened.json"])).toBe(0);
+      const reopened = JSON.parse(await readFile(join(dir, "both-reopened.json"), "utf8"));
+      expect(reopened.elements.map((element: { id: string }) => element.id))
+        .toEqual(["detail", "detail-left", "other", "other-left"]);
+      const collision = svg.replace(":other-left:", ":detail-left:");
+      await writeFile(join(dir, "collision.svg"), collision);
+      expect(await run(["import-svg", "collision.svg", "--svg-source", "--expect-svg-digest", computeSha256(Buffer.from(collision)),
+        "--output", "collision.json"])).toBe(1);
+      await expect(access(join(dir, "collision.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
     const stackedPath = { ...compoundPath, d: "M 30 30 h 10 v 10 h -10 Z m 0 -25 h 10 v 10 h -10" };
     const horizontalSplit = { id: "detail", newId: "detail-above", cutY: 20 };
 
@@ -834,7 +999,7 @@ describe("tfsb scene CLI integration", () => {
         "--output", "revised.svg"], dir, capture().io)).toBe(0);
     });
 
-    const badHorizontalGeometry = "The horizontal cut must separate orthogonal integer contours with clearance on both sides.";
+    const badHorizontalGeometry = "The horizontal cut must separate integer contour bounds with clearance on both sides.";
     const badAxis = "Provide splitPath with distinct local IDs and exactly one integer cutX or cutY.";
     it.each([
       [{ ...horizontalSplit, cutY: 33 }, badHorizontalGeometry],
@@ -874,7 +1039,9 @@ describe("tfsb scene CLI integration", () => {
     });
 
     it.each([
-      { d: "M 30 0 Q 32 2 40 10 Z M 5 0 H 15 V 10 H 5 Z" },
+      { d: "M 30 0 T 40 10 Z M 5 0 H 15 V 10 H 5 Z" },
+      { d: "M 30 0 A 5 5 0 0 1 40 10 Z M 5 0 H 15 V 10 H 5 Z" },
+      { d: "M 30 0 Q 32.5 2 40 10 Z M 5 0 H 15 V 10 H 5 Z" },
       { presentation: { ...compoundPath.presentation, fillOpacity: 0.5 } },
       { presentation: { ...compoundPath.presentation, stroke: { type: "solid", color: "#223344" } } },
     ])("refuses contour geometries or paint outside the same-fill split contract %#", async (override) => {
@@ -1396,6 +1563,157 @@ describe("tfsb scene CLI integration", () => {
       expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
     });
 
+    it("separates whole curves and keeps implicit relative geometry and hole paint", async () => {
+      const dir = await makeTestDir();
+      const path = { ...ink, d: "M 70 19 q 14 -26 28 0 -14 25 -28 0 Z m -60 1 4 -4 4 0 C 30 2 44 39 10 20 m 15 0 Q 31 6 34 20 Z",
+        presentation: { ...ink.presentation, fillRule: "evenodd" } };
+      const original = JSON.stringify({ ...sampleValidScene, elements: [path] });
+      await writeFile(join(dir, "scene.json"), original);
+      const inspected = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, inspected.io)).toBe(0);
+      const { splitCandidates, inputSceneDigest } = JSON.parse(inspected.stdout()).data;
+      expect(splitCandidates.vertical.candidates).toEqual([
+        { coordinate: 57, range: [45, 69], beforeContours: 2, afterContours: 1 },
+      ]);
+      await writeFile(join(dir, "edit.json"), JSON.stringify({
+        splitPath: { id: "ink", newId: "ink-left", cutX: splitCandidates.vertical.candidates[0].coordinate },
+      }));
+      expect(await runSceneCli(["revise", "scene.json", "--edits", "edit.json", "--expect-scene-digest", inputSceneDigest,
+        "--output", "split.json", "--json"], dir, capture().io)).toBe(0);
+      const actual = JSON.parse(await readFile(join(dir, "split.json"), "utf8"));
+      expect(actual.elements).toEqual([
+        { ...path, d: "M 70 19 q 14 -26 28 0 q -14 25 -28 0 Z", contourPair: { id: "ink-left", axis: "x", cut: 57 } },
+        { ...path, id: "ink-left", d: "M 10 20 l 4 -4 l 4 0 C 30 2 44 39 10 20 M 25 20 Q 31 6 34 20 Z" },
+      ]);
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+    });
+
+    it.each([false, true])("preserves paired paint after same-color edits on fitted operands with compact formatting %s", async (compact) => {
+      const dir = await makeTestDir();
+      const run = (args: string[]) => runCli(["scene", ...args], dir, capture().io);
+      const formatting = compact ? ["--compact-paths"] : [];
+      const paired = {
+        ...sampleValidScene,
+        elements: [
+          { ...ink, d: "M70 19q14 -26 28 0q-14 25 -28 0Z", contourPair: { id: "ink-left", axis: "x", cut: 57 } },
+          { ...ink, id: "ink-left", d: "M10 20L14 16L18 16Z" },
+        ] as const,
+      };
+      const fittedPath = compactCanonicalPathOperands(paired.elements[0].d);
+      expect(fittedPath).toContain("14-26");
+      const fitted = {
+        ...paired,
+        elements: [{ ...paired.elements[0], d: fittedPath }, paired.elements[1]],
+      };
+      await writeFile(join(dir, "canonical.json"), JSON.stringify(paired));
+      await writeFile(join(dir, "fitted.json"), JSON.stringify(fitted));
+      expect(await run(["compile", "canonical.json", "--illustration-source", ...formatting, "--output", "canonical.svg"])).toBe(0);
+      const expected = await readFile(join(dir, "canonical.svg"), "utf8");
+      expect(expected).toContain('data-tfsb-contour-parts="1:ink:ink-left:1:1:x:57"');
+      let previous = "fitted.json";
+      for (const id of ["ink", "ink-left"]) {
+        await writeFile(join(dir, "same-color.json"), JSON.stringify({ recolorPath: { id, color: "#161616" } }));
+        const revised = `${id}.json`;
+        expect(await run(["revise", previous, "--edits", "same-color.json", "--output", revised])).toBe(0);
+        const svg = `${id}.svg`;
+        expect(await run(["compile", revised, "--illustration-source", ...formatting, "--output", svg])).toBe(0);
+        expect(await readFile(join(dir, svg), "utf8")).toBe(expected);
+        previous = revised;
+      }
+    });
+
+    it("refuses a cut through a curved control hull even when its endpoints clear it", async () => {
+      const dir = await makeTestDir();
+      const path = { ...ink, d: "M 3 4 Q 41 8 10 14 Z M 35 2 L 45 4 L 42 15 Z" };
+      await writeFile(join(dir, "scene.json"), JSON.stringify({ ...sampleValidScene, elements: [path] }));
+      const inspected = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, inspected.io)).toBe(0);
+      expect(JSON.parse(inspected.stdout()).data.splitCandidates.vertical).toEqual({ available: 0, candidates: [] });
+      await writeFile(join(dir, "edit.json"), JSON.stringify({ splitPath: { id: "ink", newId: "ink-left", cutX: 24 } }));
+      const rejected = capture();
+      expect(await runSceneCli(["revise", "scene.json", "--edits", "edit.json", "--output", "split.json", "--json"],
+        dir, rejected.io)).toBe(1);
+      expect(JSON.parse(rejected.stdout()).diagnostics[0].code).toBe("SCENE_INVALID_PATH_EDITS");
+      await expect(access(join(dir, "split.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it.each([0, 2])("splits ink inside its original opacity group with %i ancestors", async (depth) => {
+      const dir = await makeTestDir();
+      const path = { ...ink, d: "M 30 0 H 40 V 10 H 30 Z M 0 0 H 10 V 10 H 0 Z" };
+      const marker = { ...ink, id: "marker", d: "M 15 0 H 16 V 1 H 15 Z" };
+      const group = {
+        type: "group", id: "ink-group", presentation: { opacity: 0.7 },
+        children: [marker, path, { ...marker, id: "last" }],
+      };
+      const wrap = (body: unknown) => [Array.from({ length: depth }).reduce<unknown>((child, _, index) => ({
+        type: "group", id: `ancestor-${index}`, presentation: { opacity: 0.8 },
+        children: [{ ...marker, id: `sibling-${index}` }, child],
+      }), body)];
+      const original = JSON.stringify({ ...sampleValidScene, profile: "illustration", elements: wrap(group) });
+      await writeFile(join(dir, "scene.json"), original);
+      const preview = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, preview.io)).toBe(0);
+      const { splitCandidates, inputSceneDigest } = JSON.parse(preview.stdout()).data;
+      expect(splitCandidates.vertical.candidates).toEqual([{ coordinate: 20, range: [11, 29], beforeContours: 1, afterContours: 1 }]);
+      await writeFile(join(dir, "edits.json"), JSON.stringify({ splitPath: { id: "ink", newId: "ink-before", cutX: 20 } }));
+      expect(await runSceneCli(["revise", "scene.json", "--edits", "edits.json", "--expect-scene-digest",
+        inputSceneDigest, "--output", "revised.json", "--json"], dir, capture().io)).toBe(0);
+      const edited = JSON.parse(await readFile(join(dir, "revised.json"), "utf8"));
+      expect(edited.elements).toEqual(wrap({ ...group, children: [
+        marker, { ...path, d: "M 30 0 H 40 V 10 H 30 Z", contourPair: { id: "ink-before", axis: "x", cut: 20 } },
+        { ...path, id: "ink-before", d: "M 0 0 H 10 V 10 H 0 Z" }, { ...marker, id: "last" },
+      ] }));
+      const run = (args: string[]) => runCli(["scene", ...args], dir, capture().io);
+      expect(await run(["compile", "revised.json", "--illustration-source", "--output", "paired.svg"])).toBe(0);
+      const svg = await readFile(join(dir, "paired.svg"), "utf8");
+      expect(svg).toContain('data-tfsb-contour-parts="1:ink:ink-before:1:1:x:20"');
+      expect(await run(["import-svg", "paired.svg", "--svg-source", "--expect-svg-digest",
+        computeSha256(Buffer.from(svg)), "--output", "reopened.json"])).toBe(0);
+      const reopened = JSON.parse(await readFile(join(dir, "reopened.json"), "utf8"));
+      const children = [
+        { id: "marker" },
+        { id: "ink", contourPair: { id: "ink-before", axis: "x", cut: 20 } },
+        { id: "ink-before" },
+        { id: "last" },
+      ];
+      let location = reopened.elements[0];
+      for (let i = 0; i < depth; i += 1) {
+        expect(location.presentation).toEqual({ opacity: 0.8 });
+        location = location.children[1];
+      }
+      expect(location).toMatchObject({ id: "ink-group", presentation: { opacity: 0.7 }, children });
+      expect(await run(["compile", "reopened.json", "--illustration-source", "--output", "roundtrip.svg"])).toBe(0);
+      expect(await readFile(join(dir, "roundtrip.svg"), "utf8")).toBe(svg);
+      expect(await readFile(join(dir, "scene.json"), "utf8")).toBe(original);
+    });
+
+    it.each([
+      ["transformed", { transform: [{ type: "translate", x: 2 }] }],
+      ["inherited paint", { presentation: { stroke: { type: "solid", color: "#334455" } } }],
+      ["nested transform", { children: [{ type: "group", id: "nested",
+        transform: [{ type: "translate", x: 2 }], children: [
+        { ...ink, d: "M 30 0 H 40 V 10 H 30 Z M 0 0 H 10 V 10 H 0 Z" },
+      ] }] }],
+    ])("refuses %s group cuts in inspection and revision", async (_scope, options) => {
+      const dir = await makeTestDir();
+      const path = { ...ink, d: "M 30 0 H 40 V 10 H 30 Z M 0 0 H 10 V 10 H 0 Z" };
+      const group = { type: "group", id: "outer", children: [path], ...options };
+      await writeFile(join(dir, "scene.json"), JSON.stringify({
+        ...sampleValidScene, profile: "illustration", elements: [group],
+      }));
+      const preview = capture();
+      expect(await runSceneCli(["inspect", "scene.json", "--split-candidates", "ink", "--json"], dir, preview.io)).toBe(1);
+      expect(JSON.parse(preview.stdout()).diagnostics[0].code).toBe("SCENE_INVALID_PATH_EDITS");
+      await writeFile(join(dir, "edits.json"), JSON.stringify({
+        splitPath: { id: "ink", newId: "ink-before", cutX: 20 },
+      }));
+      const revised = capture();
+      expect(await runSceneCli(["revise", "scene.json", "--edits", "edits.json", "--output", "revised.json",
+        "--json"], dir, revised.io)).toBe(1);
+      expect(JSON.parse(revised.stdout()).diagnostics[0].code).toBe("SCENE_INVALID_PATH_EDITS");
+      await expect(access(join(dir, "revised.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
     it("keeps the widest gaps within the suggestion cap and reports the full count", async () => {
       const dir = await makeTestDir();
       const d = Array.from({ length: 20 }, (_, index) => `M ${index === 19 ? 83 : index * 3} 0 h 1 v 1 h -1 Z`).join(" ");
@@ -1437,7 +1755,7 @@ describe("tfsb scene CLI integration", () => {
 
     it.each([
       { d: "M 0 0 H 8 V 8 H 0 Z M 9 0 H 16 V 8 H 9 Z", id: "ink", status: "ok" },
-      { d: "M 0 0 L 8 8 H 0 Z M 12 0 H 16 V 8 H 12 Z", id: "ink", status: "error" },
+      { d: "M 0 0 L 8.5 8 H 0 Z M 12 0 H 16 V 8 H 12 Z", id: "ink", status: "error" },
       { d: "M 0 0 H 8 V 8 H 0 Z M 12 0 H 16 V 8 H 12 Z", id: "missing", status: "error" },
     ])("handles adjacent or ineligible geometry for $id", async ({ d, id, status }) => {
       const dir = await makeTestDir();

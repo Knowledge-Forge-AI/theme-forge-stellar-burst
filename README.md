@@ -255,10 +255,11 @@ To edit the two sides of a dense traced path independently, give
 ```
 
 The integer cut must leave complete contours strictly to either side. The
-path must be top-level, untransformed and have no authored bounds, with
-only a solid fill and an optional fill rule. The illustration must have
-no layout directives. The supported path commands are explicit integer
-`M`, `H`, `V` and `Z` commands and their relative forms.
+path must be untransformed and have no authored bounds, with only a solid
+fill and an optional fill rule. The illustration must have
+no layout directives. The supported integer path commands are
+`M`, `L`, `H`, `V`, `Q`, `C` and `Z` and their relative forms. A cut must
+clear the endpoints and control points of every curve.
 
 With `cutX`, the original ID keeps the right side and the new ID names
 the left. For a horizontal split, supply `cutY` as the only cut coordinate:
@@ -283,6 +284,26 @@ Inspection reports the number of usable gaps in each direction and up to
 16 of the widest. Each candidate includes an inclusive integer range, its
 recommended coordinate and the contour counts on both sides. Use the
 reported `inputSceneDigest` with `scene revise --expect-scene-digest`.
+Paths may sit at the scene root or inside nested groups without transforms
+or authored bounds. Opacity is the only group presentation setting allowed.
+A split keeps both parts in their original group and preserves their
+position relative to neighboring elements. The inspector can omit cuts
+when the expanded paths or the combined path exceed their limits, or when
+the path ID is too long for pair metadata. Use `scene revise --dry-run`
+to check the complete edit before saving.
+
+The SVG paints both parts together using compact path syntax, including
+when `--compact-paths` is omitted. A reviewed SVG import restores both IDs.
+Splitting and reopening can normalize path commands and spacing in the
+scene JSON.
+
+For example, set
+`{"recolorPath":{"id":"trace-detail-1139-above","color":"#FF006A"}}`
+in the revision file to recolor the area above the cut. This operation can
+target any solid-fill path in the illustration's artwork tree. A different
+fill removes the pair metadata so the next compile emits two paths and
+either part can be split again. Restoring its color leaves those paths
+separate.
 
 ## New-project quick start
 
