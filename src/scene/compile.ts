@@ -47,7 +47,14 @@ import type {
   VectorScene,
 } from "./types.js";
 import { countTextPathSegments, validateScene, validateSceneForOutput } from "./validate.js";
-import { compactCanonicalPathData, compactCanonicalPathOperands, mapScenePaths } from "./path-canonical.js";
+import {
+  compactCanonicalPathData,
+  compactCanonicalPathOperands,
+  mapScenePaths,
+  partitionSceneElements,
+  suggestPathSplits,
+  type PathSplitCandidates,
+} from "./path-canonical.js";
 
 function serializeScene(
   scene: VectorScene,
@@ -100,6 +107,22 @@ function sceneWarnings(scene: VectorScene): string[] {
   return warnings;
 }
 
+/** Report valid contour gaps without compiling or changing the scene. */
+export function inspectScenePathSplits(input: unknown, pathId: unknown): Result<PathSplitCandidates> {
+  if (typeof pathId !== "string") {
+    return { ok: false, diagnostics: [diagnostic({ operation: "validate", domain: "scene" },
+      "SCENE_INVALID_PATH_EDITS", "Cut suggestions require a local path ID.")] };
+  }
+  const validation = validateScene(input);
+  if (!validation.ok) return validation;
+  try {
+    return { ok: true, value: suggestPathSplits(validation.value.scene, pathId) };
+  } catch (error) {
+    if (!(error instanceof DiagnosticError)) throw error;
+    return { ok: false, diagnostics: [error.diagnostic] };
+  }
+}
+
 export function canonicalizeScene(input: unknown, options?: { readonly fitInput?: boolean }): Result<string> {
   return serializeValidatedScene(validateSceneForOutput(input), options?.fitInput);
 }
@@ -109,6 +132,15 @@ export function canonicalizeSceneRevision(
   revise: (scene: VectorScene, metrics: SceneMetrics) => unknown,
 ): Result<string> {
   return serializeValidatedScene(validateSceneForOutput(input, revise), true);
+}
+
+export function partitionScenePath(source: unknown, request: unknown): Result<string> {
+  try {
+    return canonicalizeSceneRevision(source, scene => partitionSceneElements(scene, request));
+  } catch (error) {
+    if (!(error instanceof DiagnosticError)) throw error;
+    return { ok: false, diagnostics: [error.diagnostic] };
+  }
 }
 
 function serializeValidatedScene(
