@@ -781,6 +781,25 @@
             "d": {
               "type": "string",
               "maxLength": 65536
+            },
+            "contourPair": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "axis", "cut"],
+              "properties": {
+                "id": {
+                  "$ref": "#/$defs/id",
+                  "maxLength": 128
+                },
+                "axis": {
+                  "enum": ["x", "y"]
+                },
+                "cut": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              }
             }
           }
         },

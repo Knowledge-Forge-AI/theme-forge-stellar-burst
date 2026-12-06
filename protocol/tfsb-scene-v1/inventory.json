@@ -95,7 +95,7 @@
   "schemas": [
     {
       "name": "scene.schema.json",
-      "sha256": "78bfa759b4cb383359447776dff04dfdb86aa8e92973b1cfe0e1d281f04a58e7"
+      "sha256": "5bb353ca81af613fe321cc66c687278726c2d5313da4cbfbf777cfca849812fb"
     },
     {
       "name": "receipt.schema.json",

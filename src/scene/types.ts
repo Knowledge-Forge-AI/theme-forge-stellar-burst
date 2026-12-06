@@ -121,6 +121,7 @@ export interface BaseElement {
 export interface PathElement extends BaseElement {
   readonly type: "path";
   readonly d: string;
+  readonly contourPair?: { readonly id: string; readonly axis: "x" | "y"; readonly cut: number };
 }
 
 export interface RectElement extends BaseElement {

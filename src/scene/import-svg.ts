@@ -35,7 +35,7 @@ import {
   inspectImportSemantics,
   type ImportFindings,
 } from "./import-svg-guard.js";
-import { compactCanonicalPathData, compactCanonicalPathOperands, mapScenePaths } from "./path-canonical.js";
+import { compactCanonicalPathData, CONTOUR_PAIR_ATTRIBUTE, decodeContourPair, compactCanonicalPathOperands, mapScenePaths } from "./path-canonical.js";
 import type { DiagnosticContext } from "../diagnostics.js";
 import type { HexColor } from "../types.js";
 import type {
@@ -783,7 +783,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
     limits: new Set<string>(),
     patterns: new Set<string>(),
   };
-  inspectImportSemantics(root, semanticFindings, maxPathBytes);
+  inspectImportSemantics(root, semanticFindings, maxPathBytes, reviewed !== undefined);
 
   for (const code of semanticFindings.unsafe) unsafeReasons.add(code);
   for (const code of semanticFindings.invalid) invalidReasons.add(code);
@@ -858,6 +858,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
           const allowed = new Set(["id", ...(ALLOWED_GEOMETRY[tag] ?? [])]);
           if (tag === "svg" || ARTWORK_TAGS.has(tag)) for (const a of ALLOWED_PRESENTATION) allowed.add(a);
           if (ARTWORK_TAGS.has(tag)) allowed.add("transform");
+          if (reviewed && tag === "path") allowed.add(CONTOUR_PAIR_ATTRIBUTE);
           for (const attr of Array.from(el.attributes)) {
             const name = attr.name;
             if (name === "xmlns" || name.startsWith("xmlns:")) continue;
@@ -901,7 +902,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
     }
   }
 
-  function traverseNode(node: Node, depth: number): void {
+  function traverseNode(node: Node, depth: number, inSymbol = false): void {
     totalNodes += 1;
     if (depth > maxDepth) maxDepth = depth;
 
@@ -1136,9 +1137,13 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
 
       // Special check on path data for packed arc flags and byte limit
       if (localName === "path") {
+        if (inSymbol && el.hasAttribute(CONTOUR_PAIR_ATTRIBUTE)) {
+          outOfScopeReasons.add("UNSUPPORTED_CONTOUR_PAIR");
+        }
         const d = el.getAttribute("d");
         if (d !== null) {
-          if (reviewed && reviewed.compactPaths === undefined && /^[Mm][-+.0-9]/.test(d)) {
+          if (reviewed && reviewed.compactPaths === undefined &&
+              !el.hasAttribute(CONTOUR_PAIR_ATTRIBUTE) && /^[Mm][-+.0-9]/.test(d)) {
             sawCompactPath = true;
           }
           if (Buffer.byteLength(d) > maxPathBytes) {
@@ -1173,7 +1178,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
 
       // Recurse children
       for (let i = 0; i < el.childNodes.length; i += 1) {
-        traverseNode(el.childNodes.item(i)!, depth + 1);
+        traverseNode(el.childNodes.item(i)!, depth + 1, inSymbol || localName === "symbol");
       }
     }
   }
@@ -1512,6 +1517,28 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
       }
     }
 
+    function appendConverted(elements: SceneElement[], el: Element): void {
+      const converted = convertElement(el);
+      if (converted === null) return;
+      if (!reviewed || converted.type !== "path" || !el.hasAttribute(CONTOUR_PAIR_ATTRIBUTE)) {
+        elements.push(converted);
+        return;
+      }
+      const id = el.getAttribute("id");
+      const pair = id && id === converted.id && decodeContourPair(
+        id, el.getAttribute(CONTOUR_PAIR_ATTRIBUTE) ?? "", el.getAttribute("d") ?? "",
+      );
+      if (!pair || allocatedIds.has(pair.split.id)) {
+        outOfScopeReasons.add("UNSUPPORTED_CONTOUR_PAIR");
+        return;
+      }
+      allocatedIds.add(pair.split.id);
+      elements.push(
+        { ...converted, d: pair.retained.d, contourPair: { id: pair.split.id, axis: pair.axis, cut: pair.cut } },
+        { ...converted, id: pair.split.id, d: pair.split.d },
+      );
+    }
+
     // Convert Element to SceneElement
     function convertElement(el: Element): SceneElement | null {
       const tag = el.localName ?? el.tagName;
@@ -1618,8 +1645,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
           for (let c = 0; c < el.childNodes.length; c += 1) {
             const childNode = el.childNodes.item(c);
             if (childNode && childNode.nodeType === ELEMENT_NODE) {
-              const converted = convertElement(childNode as Element);
-              if (converted) children.push(converted);
+              appendConverted(children, childNode as Element);
             }
           }
           return { type: "group", ...base, children };
@@ -1667,8 +1693,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
           for (let c = 0; c < el.childNodes.length; c += 1) {
             const child = el.childNodes.item(c);
             if (child && child.nodeType === ELEMENT_NODE) {
-              const converted = convertElement(child as Element);
-              if (converted) sElements.push(converted);
+              appendConverted(sElements, child as Element);
             }
           }
 
@@ -1692,8 +1717,7 @@ function inspectSceneSvg(input: Uint8Array, reviewed?: { readonly compactPaths?:
       const el = child as Element;
       const tag = el.localName ?? el.tagName;
       if (tag === "defs" || tag === "title" || tag === "desc" || tag === "metadata") continue;
-      const converted = convertElement(el);
-      if (converted) elements.push(converted);
+      appendConverted(elements, el);
     }
 
     // Root presentation promotion

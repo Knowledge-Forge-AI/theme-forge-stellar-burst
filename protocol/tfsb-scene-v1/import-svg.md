@@ -97,3 +97,23 @@ externally; repository evaluations carry aggregate counts, exact report digest,
 record count and bounded examples. Original synthetic fixtures freeze imported
 semantics. Sampled raster comparisons qualify only their selected inputs and
 renderer tuple, not whole-corpus pixel equivalence or third-party redistribution.
+
+
+### Reviewed contour pairs
+
+A whole-contour split can keep two editable scene paths in a single SVG paint
+operation. The SVG path carries a closed
+`data-tfsb-contour-parts="1:retained-id:split-id:retained-count:split-count:x:cut"`
+attribute. The axis can be `x` or `y`. The retained path's ID matches
+the SVG path's ID. Strict reviewed SVG import restores both IDs and requires
+byte-identical canonical re-emission. Invalid contours or colliding IDs are
+refused. The ordinary SVG importer and prior releases refuse this attribute.
+
+The authored retained path has an optional `contourPair` with the following
+sibling's `id`, `axis`, and integer `cut`. Both paths require the same
+explicit solid fill and winding rule, with separated geometry. The scene
+validator checks both parts and keeps them subject to the existing element,
+path, and output limits. Groups can apply opacity. Stylesheet-based painting,
+transforms on the pair or its groups, and pairing inside symbols are outside
+this format. Recoloring either part to a different solid color removes the
+pairing and emits both SVG paths with their original IDs.

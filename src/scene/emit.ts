@@ -1,4 +1,4 @@
-import { compactCanonicalPathData } from "./path-canonical.js";
+import { compactCanonicalPathData, CONTOUR_PAIR_ATTRIBUTE, encodeAdjacentContourPaths } from "./path-canonical.js";
 import { fail, type DiagnosticContext } from "../diagnostics.js";
 import { formatCanonicalNumber } from "./canonical.js";
 import {
@@ -105,6 +105,28 @@ function renderPresentation(
   return out;
 }
 
+function renderElements(
+  elements: readonly SceneElement[],
+  tokenBindings: Readonly<Record<string, string>> | undefined,
+  ctx: DiagnosticContext,
+  depth: number,
+  location: string,
+  pushLine: (line: string) => void,
+  compactPaths: boolean,
+): void {
+  for (let index = 0; index < elements.length; index++) {
+    const element = elements[index]!;
+    const elementLocation = `${location}[${index}]`;
+    const pair = element.type === "path" && element.contourPair !== undefined
+      ? encodeAdjacentContourPaths(element, elements[index + 1]) : undefined;
+    if (element.type === "path" && element.contourPair !== undefined && pair === undefined) {
+      fail(ctx, "SCENE_INVALID_CONTOUR_PAIR", "Contour pair changed before emission.", elementLocation);
+    }
+    renderElement(element, tokenBindings, ctx, depth, elementLocation, pushLine, compactPaths, pair);
+    if (pair !== undefined) index++;
+  }
+}
+
 function renderElement(
   element: SceneElement,
   tokenBindings: Readonly<Record<string, string>> | undefined,
@@ -113,6 +135,7 @@ function renderElement(
   location: string,
   pushLine: (line: string) => void,
   compactPaths: boolean,
+  pair?: { readonly attribute: string; readonly d: string },
 ): void {
   const indent = "  ".repeat(depth);
   const idAttr = strAttr("id", element.id);
@@ -125,8 +148,9 @@ function renderElement(
   switch (element.type) {
     case "path": {
       // Commands delimit operands. Preserve spacing between numbers and arc flags.
-      const path = compactPaths ? compactCanonicalPathData(element.d) : element.d;
-      pushLine(`${indent}<path${idAttr} d="${escapeAttr(path)}"${presAttr}${ariaLabelAttr}${transAttr}/>`);
+      const path = pair?.d ?? (compactPaths ? compactCanonicalPathData(element.d) : element.d);
+      const contourAttr = strAttr(CONTOUR_PAIR_ATTRIBUTE, pair?.attribute);
+      pushLine(`${indent}<path${idAttr} d="${escapeAttr(path)}"${presAttr}${ariaLabelAttr}${transAttr}${contourAttr}/>`);
       return;
     }
     case "rect": {
@@ -173,9 +197,7 @@ function renderElement(
     }
     case "group": {
       pushLine(`${indent}<g${idAttr}${presAttr}${ariaLabelAttr}${transAttr}>`);
-      for (let idx = 0; idx < element.children.length; idx += 1) {
-        renderElement(element.children[idx]!, tokenBindings, ctx, depth + 1, `${location}.children[${idx}]`, pushLine, compactPaths);
-      }
+      renderElements(element.children, tokenBindings, ctx, depth + 1, `${location}.children`, pushLine, compactPaths);
       pushLine(`${indent}</g>`);
       return;
     }
@@ -246,9 +268,7 @@ function renderSymbol(
   const indent = "  ".repeat(depth);
   const vbStr = sym.viewBox.map(formatCanonicalNumber).join(" ");
   pushLine(`${indent}<symbol id="${escapeAttr(sym.id)}" viewBox="${escapeAttr(vbStr)}" preserveAspectRatio="xMidYMid meet" overflow="hidden">`);
-  for (let idx = 0; idx < sym.elements.length; idx += 1) {
-    renderElement(sym.elements[idx]!, tokenBindings, ctx, depth + 1, `${location}.elements[${idx}]`, pushLine, compactPaths);
-  }
+  renderElements(sym.elements, tokenBindings, ctx, depth + 1, `${location}.elements`, pushLine, compactPaths);
   pushLine(`${indent}</symbol>`);
 }
 
@@ -362,9 +382,7 @@ export function emitSvg(scene: VectorScene, ctx: DiagnosticContext, compactPaths
   }
 
   // Artwork elements in authored order
-  for (let i = 0; i < scene.elements.length; i += 1) {
-    renderElement(scene.elements[i]!, scene.tokenBindings, ctx, 1, `elements[${i}]`, pushLine, compactPaths);
-  }
+  renderElements(scene.elements, scene.tokenBindings, ctx, 1, "elements", pushLine, compactPaths);
 
   pushLine("</svg>\n");
   return lines.join("\n");
