@@ -31,7 +31,11 @@ export {
   compileScene,
   canonicalizeScene,
   inspectScene,
+  inspectScenePathSplits,
+  partitionScenePath,
 } from "./compile.js";
+
+export type { PathSplitCandidates } from "./path-canonical.js";
 
 export {
   reopenCanonicalSceneSvg,

@@ -10,6 +10,9 @@ import {
   SCENE_SCHEMA,
   compileScene,
   inspectScene,
+  inspectScenePathSplits,
+  partitionScenePath,
+  reopenCanonicalSceneSvg,
   validateScene,
 } from "../src/scene/index.js";
 
@@ -36,6 +39,97 @@ describe("tfsb-scene-v1 protocol contract", () => {
     "scene-paint.json",
     "scene-labels.json",
   ];
+
+  const contourScene = {
+    schema: SCENE_SCHEMA,
+    compatibility: SCENE_COMPATIBILITY,
+    compilerLevel: SCENE_COMPILER_LEVEL,
+    profile: "illustration",
+    artboard: { width: 48, height: 48, viewBox: [0, 0, 48, 48] },
+    accessibility: { mode: "decorative" },
+    elements: [{
+      type: "path",
+      id: "ink",
+      d: "M 30 2 Q 40 4 42 12 Z M 2 2 C 7 4 10 8 12 12 Z",
+      presentation: { fill: { type: "solid", color: "#224466" } },
+    }],
+  };
+
+  it("exposes matching contour inspection, revision, and reviewed import through the scene API", () => {
+    const original = JSON.stringify(contourScene);
+    const cuts = inspectScenePathSplits(contourScene, "ink");
+    expect(cuts.ok).toBe(true);
+    if (!cuts.ok) return;
+    expect(cuts.value.vertical).toEqual({
+      available: 1,
+      candidates: [{ coordinate: 21, range: [13, 29], beforeContours: 1, afterContours: 1 }],
+    });
+    const edited = partitionScenePath(contourScene, { id: "ink", newId: "left", cutX: 21 });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    const compiled = compileScene(JSON.parse(edited.value));
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+    expect(compiled.value.svg).toContain('data-tfsb-contour-parts="1:ink:left:1:1:x:21"');
+    const reopened = reopenCanonicalSceneSvg(Buffer.from(compiled.value.svg));
+    expect(reopened.classification).toBe("SUPPORTED_IMPORT");
+    expect(reopened.scene?.elements).toMatchObject([
+      { id: "ink", contourPair: { id: "left", axis: "x", cut: 21 } },
+      { id: "left" },
+    ]);
+    expect(reopened.compiled?.svg).toBe(compiled.value.svg);
+    expect(JSON.stringify(contourScene)).toBe(original);
+  });
+
+  it("inspects and reopens a horizontal contour split through the scene API", () => {
+    const scene = {
+      ...contourScene,
+      elements: [{ ...contourScene.elements[0], d: "M 2 30 Q 4 40 12 42 Z M 2 2 C 4 7 8 10 12 12 Z" }],
+    };
+    const original = JSON.stringify(scene);
+    const cuts = inspectScenePathSplits(scene, "ink");
+    expect(cuts.ok).toBe(true);
+    if (!cuts.ok) return;
+    expect(cuts.value.horizontal).toEqual({
+      available: 1,
+      candidates: [{ coordinate: 21, range: [13, 29], beforeContours: 1, afterContours: 1 }],
+    });
+    const edited = partitionScenePath(scene, { id: "ink", newId: "above", cutY: 21 });
+    expect(edited.ok).toBe(true);
+    if (!edited.ok) return;
+    const compiled = compileScene(JSON.parse(edited.value));
+    expect(compiled.ok).toBe(true);
+    if (!compiled.ok) return;
+    expect(compiled.value.svg).toContain('data-tfsb-contour-parts="1:ink:above:1:1:y:21"');
+    const reopened = reopenCanonicalSceneSvg(Buffer.from(compiled.value.svg));
+    expect(reopened.classification).toBe("SUPPORTED_IMPORT");
+    expect(reopened.scene?.elements).toMatchObject([
+      { id: "ink", contourPair: { id: "above", axis: "y", cut: 21 } },
+      { id: "above" },
+    ]);
+    expect(reopened.compiled?.svg).toBe(compiled.value.svg);
+    expect(JSON.stringify(scene)).toBe(original);
+  });
+
+  it("returns bounded diagnostics for invalid inspection targets and split requests", () => {
+    const original = JSON.stringify(contourScene);
+    for (const id of [null, "missing"]) {
+      expect(inspectScenePathSplits(contourScene, id)).toMatchObject({
+        ok: false, diagnostics: [{ code: "SCENE_INVALID_PATH_EDITS" }],
+      });
+    }
+    expect(inspectScenePathSplits({}, "ink").ok).toBe(false);
+    for (const request of [
+      null, undefined, [], false, 0, "cut",
+      { id: "ink", newId: "left", cutX: 12 },
+      { id: "ink", newId: "left", cutX: 21, cutY: 15 },
+    ]) {
+      expect(partitionScenePath(contourScene, request)).toMatchObject({
+        ok: false, diagnostics: [{ code: "SCENE_INVALID_PATH_EDITS" }],
+      });
+    }
+    expect(JSON.stringify(contourScene)).toBe(original);
+  });
 
   describe("inventory integrity", () => {
     it("matches all example and schema hashes declared in inventory.json", async () => {

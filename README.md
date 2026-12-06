@@ -305,6 +305,13 @@ fill removes the pair metadata so the next compile emits two paths and
 either part can be split again. Restoring its color leaves those paths
 separate.
 
+Installed consumers can import `inspectScenePathSplits(scene, pathId)`
+and `partitionScenePath(scene, request)` from
+`@knowledge-forge-ai/theme-forge-stellar-burst/scene/v1`. Inspection
+returns the candidate gaps. Revision returns the canonical scene JSON
+for the edited result. Both return the scene API's existing result and
+diagnostic shape, and both preserve the input scene.
+
 ## New-project quick start
 
 1. **Import** an archive of vector assets into your project:
