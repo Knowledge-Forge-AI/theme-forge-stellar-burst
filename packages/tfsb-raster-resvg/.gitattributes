@@ -1,0 +1,9 @@
+# Keep the published companion archive identical across Git checkouts.
+/COMMERCIAL-LICENSE.md text eol=lf
+/LICENSE text eol=lf
+/MPL-2.0.txt text eol=lf
+/NOTICE text eol=lf
+/THIRD_PARTY_NOTICES.md text eol=lf
+/index.d.ts text eol=lf
+/index.js text eol=lf
+/package.json text eol=lf
