@@ -89,6 +89,7 @@ test("fine alpha reuses fitted paint only for improving orthogonal edge pixels",
   set(1, 1, 8);
   set(2, 1, 32);
   set(5, 2, 32);
+  set(3, 3, 31);
   const source = { width, height, rgba8 };
   const trace = () => traceRasterScene(source, { ...fineAlphaOptions, recoverFaintEdges: true });
   expect(() => traceRasterScene(source, { recoverFaintEdges: true })).toThrow(/requires fine alpha/);
@@ -111,6 +112,8 @@ test("fine alpha reuses fitted paint only for improving orthogonal edge pixels",
   set(2, 2, 4);
   set(5, 0, 7);
   set(0, 3, 7);
+  set(1, 0, 7); // Diagonal to alpha 32.
+  set(4, 3, 7); // Orthogonal to alpha 31.
   expect(trace()).toEqual(withEdges);
 });
 
@@ -127,6 +130,21 @@ test("fine alpha uses fourteen colors through alpha 125 and thirty-two from alph
   expect(scene.elements.filter(element => element.presentation?.fillOpacity === 126 / 255)).toHaveLength(32);
   expect(validateScene(scene).ok).toBe(true);
   expect(compileScene(scene).ok).toBe(true);
+});
+
+test("fine alpha skips requested edge recovery on a reduced grid", () => {
+  const width = 3072, height = 1;
+  const rgba8 = new Uint8Array(width * height * 4);
+  for (const [x, alpha] of [8, 8, 32, 32, 7, 7].entries()) {
+    rgba8.set([220, 40, 20, alpha], x * 4);
+  }
+  const source = { width, height, rgba8 };
+  const baseline = traceRasterScene(source, fineAlphaOptions);
+  expect(baseline.artboard.viewBox).toEqual([0, 0, 1536, 1]);
+  expect(baseline.elements[0]).toMatchObject({
+    type: "path", d: "M0 0H1V1H0", presentation: { fillOpacity: 8 / 255 },
+  });
+  expect(traceRasterScene(source, { ...fineAlphaOptions, recoverFaintEdges: true })).toEqual(baseline);
 });
 
 test("fine alpha keeps premultiplied sampling independent of hidden RGB on a reduced grid", () => {

@@ -4,10 +4,23 @@ import { expect, test } from "@playwright/test";
 import { runSceneCli } from "../../src/scene-cli.js";
 import { runIllustrationCli } from "../../src/illustration-cli.js";
 import { createRasterDerivativeRecipe, probeMagickDerivativeCapability } from "../../src/illustration/derivative.js";
+import { traceRasterScene } from "../../src/scene/index.js";
 import { rgbaPng } from "../brand/raster-test-helper.js";
 import { alphaMeanError, cloeChalkboardBounds, cloeFaceContourBounds, cloeHairSatchelBounds, cloeStylusBounds, cloeSupportingHandBounds, cloeTrouserShoeBounds, compare, compareCloe, meanLineError, loadCloeReference, loadOrihimeReference, orihimeRegions, render } from "./cloe-visual-helpers.js";
 
 test("transparent editable SVG preserves alpha in Standard and Sharp WebP", async ({ page }, info) => {
+  const edgeSource = { width: 5, height: 1, rgba8: Uint8Array.from(
+    [8, 32, 7, 0, 7].flatMap(alpha => [48, 96, 224, alpha]),
+  ) };
+  const fineAlpha = { nativeDetail: true, preserveAlpha: true, fineAlpha: true };
+  const baselineEdge = traceRasterScene(edgeSource, fineAlpha);
+  const recoveredEdge = traceRasterScene(edgeSource, { ...fineAlpha, recoverFaintEdges: true });
+  expect(baselineEdge.elements[0]).toMatchObject({ type: "path", d: "M0 0H1V1H0" });
+  expect(recoveredEdge.elements[0]).toMatchObject({
+    type: "path", d: "M0 0H1V1H0M2 0H3V1H2", presentation: baselineEdge.elements[0]?.presentation,
+  });
+  expect(recoveredEdge.elements.slice(1)).toEqual(baselineEdge.elements.slice(1));
+
   const width = 64, height = 96;
   const pixels = new Uint8Array(width * height * 4);
   for (let y = 12; y < 84; y += 1) {
