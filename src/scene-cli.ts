@@ -689,6 +689,11 @@ export async function runSceneCli(
     stderr: (text) => process.stderr.write(text),
   },
 ): Promise<number> {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    io.stdout(`${SCENE_USAGE}\n`);
+    return 0;
+  }
+
   const parsed = parseSceneArgs(argv);
 
   const usage = (message: string): number => {
