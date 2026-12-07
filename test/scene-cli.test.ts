@@ -2178,6 +2178,14 @@ describe("tfsb scene CLI integration", () => {
       expect(cap.stderr()).toContain("Unknown scene action 'destroy'");
     });
 
+    it.each(["--help", "-h"])("prints scene-local help for %s", async (flag) => {
+      const cap = capture();
+      expect(await runCli(["scene", flag], "/tmp", cap.io)).toBe(0);
+      expect(cap.stdout()).toContain("tfsb scene trace-webp <webp>");
+      expect(cap.stdout()).toContain("tfsb scene export-webp <reviewed.svg>");
+      expect(cap.stderr()).toBe("");
+    });
+
     it("includes scene commands in tfsb --help", async () => {
       const cap = capture();
       expect(await runCli(["--help"], "/tmp", cap.io)).toBe(0);
