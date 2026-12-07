@@ -131,13 +131,21 @@ size. Use `--native-detail` for fine artwork and add `--preserve-alpha`
 for a transparent reference. WebP tracing uses the qualified `magick`
 executable. For a PNG reference, use `scene trace-png`.
 Add `--fine-alpha` with both `--native-detail` and `--preserve-alpha`
-to use finer low-alpha grouping. Source alpha below 8 stays transparent;
-alpha from 8 through 115 is grouped in 8-unit increments, with up to
+to use finer low-alpha grouping. By default, source alpha below 8 stays
+transparent. Alpha from 8 through 115 is grouped in 8-unit increments, with up to
 14 colors per band. Alpha from 116 through 125 shares the transition
 band, also with up to 14 colors. Alpha from 126 through 245 uses
 12-unit bands with up to 32 colors per band. The
 near-opaque band begins at 246. Occupied bands retain their mean source
 alpha. Default tracing uses the existing bands.
+
+Use `--recover-faint-edges` with `--fine-alpha` to reuse a fitted paint
+for faint edge pixels at alpha 4–7 on the exact source grid. Each pixel
+must border a source pixel with alpha at least 32 horizontally or
+vertically. The trace reuses a paint only when it reduces that pixel's
+alpha error. The option is off by default. Scene limits still apply, and
+tracing at a reduced grid skips this recovery. Check the resulting SVG
+and its exported WebP against the reference at the intended display size.
 
 The matched cross-character experiment retained the complete 1024 × 1536
 canvas, 1,746 detail paths, 64 coarse paints, and 47 fine paints. Native

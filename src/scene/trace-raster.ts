@@ -672,9 +672,19 @@ function interiorUnderpaint(source: PixelSource, coverage: Uint8Array, cols: num
   return { width, height, pixels, palette: colors.map(color => ({ color, fillOpacity: 1 })) };
 }
 
+function hasStrongAlphaNeighbor(source: PixelSource, x: number, y: number): boolean {
+  const { width, height, rgba8 } = source;
+  const offset = (y * width + x) * 4 + 3;
+  const threshold = 32;
+  return (x > 0 && rgba8[offset - 4]! >= threshold) ||
+    (x + 1 < width && rgba8[offset + 4]! >= threshold) ||
+    (y > 0 && rgba8[offset - width * 4]! >= threshold) ||
+    (y + 1 < height && rgba8[offset + width * 4]! >= threshold);
+}
+
 function traceTransparentRaster(
   source: PixelSource, maxEdge: number, paletteBudget: number, authoredElementBudget: number,
-  fineAlpha = false, attemptedPalettes?: Set<number>,
+  fineAlpha = false, attemptedPalettes?: Set<number>, recoverFaintEdges = false,
 ): VectorScene {
   const { cols, rows } = traceGrid(source, maxEdge);
   const nativeLarge = maxEdge === NATIVE_TRANSPARENT_EDGE && Math.max(cols, rows) > MAX_TRACE_EDGE;
@@ -685,11 +695,18 @@ function traceTransparentRaster(
   const bands = Array.from({ length: nearOpaqueBand + 1 }, () => ({
     bits, keys: colorKeys, histogram: new Map<number, Sample>(), count: 0, alphaSum: 0,
   }));
+  const faintCells = recoverFaintEdges && cols === source.width && rows === source.height
+    ? new Map<number, { alpha: number; rgb: Color }>() : undefined;
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       const index = y * cols + x;
       const { alpha, rgb } = sampleAlphaCell(source, cols, rows, x, y);
-      if (fineAlpha && alpha < 8) continue;
+      if (fineAlpha && alpha < 8) {
+        if (alpha >= 4 && faintCells && hasStrongAlphaNeighbor(source, x, y)) {
+          faintCells.set(index, { alpha, rgb });
+        }
+        continue;
+      }
       const band = fineAlpha
         ? alpha < 120 ? Math.round(alpha / 8) : Math.round((alpha - 120) / 12) + 15
         : Math.round(alpha / 16);
@@ -720,12 +737,18 @@ function traceTransparentRaster(
       }
       attemptedPalettes?.add(maxColors);
     }
-    const { colors, indices } = quantize([...histogram.values()], maxColors, bits);
+    const { colors, indices, centers } = quantize([...histogram.values()], maxColors, bits);
     const offset = palette.length;
     palette.push(...colors.map(color => ({ color, fillOpacity: alphaSum / count / 255 })));
-    return { indices, offset };
+    return { indices, offset, centers };
   });
+  const faintPaint = mappings[1];
+  const faintPaintAlpha = faintPaint ? palette[faintPaint.offset]!.fillOpacity * 255 : 0;
   const pixels = Uint16Array.from(alphas, (band, i) => {
+    const faint = band === 0 ? faintCells?.get(i) : undefined;
+    if (faint && faintPaint && Math.abs(faintPaintAlpha - faint.alpha) < faint.alpha) {
+      return faintPaint.offset + nearestColor(faint.rgb, faintPaint.centers);
+    }
     const mapping = mappings[band];
     return mapping === undefined ? palette.length : mapping.offset + mapping.indices[colorKeys[i]!]!;
   });
@@ -844,6 +867,7 @@ export function traceRasterScene(
     readonly excludeDetail?: unknown;
     readonly preserveAlpha?: boolean;
     readonly fineAlpha?: boolean;
+    readonly recoverFaintEdges?: boolean;
     readonly reserveElements?: number;
   } = {},
 ): VectorScene {
@@ -853,6 +877,12 @@ export function traceRasterScene(
   }
   if (options.fineAlpha === true && (options.nativeDetail !== true || options.preserveAlpha !== true)) {
     throw new RangeError("Fine alpha requires native detail and alpha preservation.");
+  }
+  if (options.recoverFaintEdges !== undefined && typeof options.recoverFaintEdges !== "boolean") {
+    throw new RangeError("Faint edge recovery must be a boolean.");
+  }
+  if (options.recoverFaintEdges === true && options.fineAlpha !== true) {
+    throw new RangeError("Faint edge recovery requires fine alpha.");
   }
   if (options.fitSourceColors && (!options.nativeDetail || options.preserveAlpha)) {
     throw new RangeError("Source color fitting requires an opaque native-detail trace.");
@@ -885,7 +915,9 @@ export function traceRasterScene(
       const attemptedPalettes = options.fineAlpha ? new Set<number>() : undefined;
       for (const colors of paletteBudgets) {
         try {
-          return traceTransparentRaster(source, edge, colors, authoredElementBudget, options.fineAlpha, attemptedPalettes);
+          return traceTransparentRaster(
+            source, edge, colors, authoredElementBudget, options.fineAlpha, attemptedPalettes, options.recoverFaintEdges,
+          );
         } catch (error) {
           if (!(error instanceof TraceContourLimitError)) throw error;
         }
