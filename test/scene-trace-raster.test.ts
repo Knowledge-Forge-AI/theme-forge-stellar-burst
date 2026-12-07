@@ -80,6 +80,40 @@ test("fine alpha averages occupied bands across the low and near-opaque boundari
   expect(rgba8).toEqual(original);
 });
 
+test("fine alpha reuses fitted paint only for improving orthogonal edge pixels", () => {
+  const width = 6, height = 4;
+  const rgba8 = new Uint8Array(width * height * 4);
+  const set = (x: number, y: number, alpha: number) => {
+    rgba8.set([220, 40, 20, alpha], (y * width + x) * 4);
+  };
+  set(1, 1, 8);
+  set(2, 1, 32);
+  set(5, 2, 32);
+  const source = { width, height, rgba8 };
+  const trace = () => traceRasterScene(source, { ...fineAlphaOptions, recoverFaintEdges: true });
+  expect(() => traceRasterScene(source, { recoverFaintEdges: true })).toThrow(/requires fine alpha/);
+  expect(() => traceRasterScene(source, { ...fineAlphaOptions, recoverFaintEdges: 1 as unknown as boolean }))
+    .toThrow(/must be a boolean/);
+  const baseline = trace();
+
+  set(2, 0, 6);
+  set(3, 1, 7);
+  expect(traceRasterScene(source, fineAlphaOptions)).toEqual(baseline);
+  expect(traceRasterScene(source, { ...fineAlphaOptions, recoverFaintEdges: false })).toEqual(baseline);
+  const withEdges = trace();
+  expect(withEdges.elements).toHaveLength(baseline.elements.length);
+  expect(withEdges.elements.map(element => element.presentation))
+    .toEqual(baseline.elements.map(element => element.presentation));
+  expect(withEdges.elements[0]).toMatchObject({ type: "path", d: expect.stringContaining("M2 0") });
+  expect(withEdges.elements[0]).toMatchObject({ type: "path", d: expect.stringContaining("M3 1") });
+  expect(withEdges.elements.slice(1)).toEqual(baseline.elements.slice(1));
+
+  set(2, 2, 4);
+  set(5, 0, 7);
+  set(0, 3, 7);
+  expect(trace()).toEqual(withEdges);
+});
+
 test("fine alpha uses fourteen colors through alpha 125 and thirty-two from alpha 126", () => {
   const width = 64, height = 3;
   const alphas = [8, 125, 126];

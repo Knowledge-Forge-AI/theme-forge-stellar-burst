@@ -53,8 +53,8 @@ export const SCENE_USAGE = `Usage:
   tfsb scene rasterize <json> --output <absent.png> [--palette <json>] [--compact-paths] [--expect-svg-digest <sha256:hex>] [--json]
   tfsb scene export-webp <reviewed.svg> --expect-svg-digest <sha256:hex> --output <absent.webp> [--recipe-id <id>] [--output-width <pixels>] [--resize-filter <filter> | --resample area] [--quality <0-100> | --rgb6] [--sharp-chroma] [--locality-webp] [--compact-paths] [--viewbox-size] [--json]
   tfsb scene revise <json> --edits <json> --output <absent-scene.json> [--expect-scene-digest <sha256:hex>] [--dry-run] [--json]
-  tfsb scene trace-png <png> --output <absent-scene.json> [--regular | --high-detail | --native-detail] [--preserve-alpha [--fine-alpha] [--reserve-elements <count>] | [--dense-palette [--reserve-elements <count> [--underpaint-overlap]]] [--exclude-detail <json>]] [--fit-source-colors] [--json]
-  tfsb scene trace-webp <webp> --output <absent-scene.json> [--regular | --high-detail | --native-detail] [--preserve-alpha [--fine-alpha] [--reserve-elements <count>] | [--dense-palette [--reserve-elements <count> [--underpaint-overlap]]] [--exclude-detail <json>]] [--fit-source-colors] [--json]
+  tfsb scene trace-png <png> --output <absent-scene.json> [--regular | --high-detail | --native-detail] [--preserve-alpha [--fine-alpha [--recover-faint-edges]] [--reserve-elements <count>] | [--dense-palette [--reserve-elements <count> [--underpaint-overlap]]] [--exclude-detail <json>]] [--fit-source-colors] [--json]
+  tfsb scene trace-webp <webp> --output <absent-scene.json> [--regular | --high-detail | --native-detail] [--preserve-alpha [--fine-alpha [--recover-faint-edges]] [--reserve-elements <count>] | [--dense-palette [--reserve-elements <count> [--underpaint-overlap]]] [--exclude-detail <json>]] [--fit-source-colors] [--json]
   tfsb scene import-svg <reviewed.svg> --svg-source --expect-svg-digest <sha256:hex> --output <absent-scene.json> [--compact-paths] [--json]
   tfsb scene import-svg <svg> --output <absent-scene.json> [--json]
 
@@ -68,6 +68,7 @@ Options:
   --fit-source-colors  Fit fills to source pixels on a matching opaque native grid
   --preserve-alpha      Trace transparency as editable paths with fill opacity
   --fine-alpha          Refine low alpha bands; requires --native-detail and --preserve-alpha
+  --recover-faint-edges  Recover eligible faint pixels on the source grid; requires --fine-alpha
   --dense-palette       Allocate more colors to an opaque native-detail trace
   --underpaint-overlap  Cover fine-line seams in a reserved dense trace without detail exclusion
   --reserve-elements    Leave room for authored edits in a transparent or dense-palette trace
@@ -119,6 +120,7 @@ interface ParsedSceneArgs {
   readonly excludeDetail?: string;
   readonly preserveAlpha?: boolean;
   readonly fineAlpha?: boolean;
+  readonly recoverFaintEdges?: boolean;
   readonly reserveElements?: number;
   readonly densePalette?: boolean;
   readonly underpaintOverlap?: boolean;
@@ -197,6 +199,7 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
   let excludeDetail: string | undefined;
   let preserveAlpha = false;
   let fineAlpha = false;
+  let recoverFaintEdges = false;
   let reserveElements: number | undefined;
   let densePalette = false;
   let underpaintOverlap = false;
@@ -290,6 +293,15 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
         return { action, dryRun, json, error: "Use --preserve-alpha once with scene trace-png or trace-webp." };
       }
       preserveAlpha = true;
+      i += 1;
+      continue;
+    }
+
+    if (arg === "--recover-faint-edges") {
+      if (!trace || recoverFaintEdges) {
+        return { action, dryRun, json, error: "Use --recover-faint-edges once with scene trace-png or trace-webp." };
+      }
+      recoverFaintEdges = true;
       i += 1;
       continue;
     }
@@ -584,6 +596,9 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
     return { action, dryRun, json, error: "--viewbox-size requires --svg-source." };
   }
 
+  if (recoverFaintEdges && !fineAlpha) {
+    return { action, dryRun, json, error: "--recover-faint-edges requires --fine-alpha." };
+  }
   if (fineAlpha && (traceMode !== "native-detail" || !preserveAlpha)) {
     return { action, dryRun, json, error: "--fine-alpha requires --native-detail and --preserve-alpha." };
   }
@@ -631,6 +646,7 @@ function parseSceneArgs(argv: readonly string[]): ParsedSceneArgs {
     ...(traceMode === undefined ? {} : { traceMode }),
     preserveAlpha,
     fineAlpha,
+    recoverFaintEdges,
     ...(reserveElements === undefined ? {} : { reserveElements }),
     densePalette,
     underpaintOverlap,
@@ -733,7 +749,7 @@ export async function runSceneCli(
     }
   }
 
-  const { action, positional, output, palette, edits, compactPaths = false, illustrationSource, svgSource, viewBoxSize, outputWidth, resizeFilter, areaResample, rgb6, localityWebp, quality, sharpChroma, recipeId, expectedSvgDigest, expectedSceneDigest, traceMode, excludeDetail, preserveAlpha = false, fineAlpha = false, reserveElements, densePalette = false, underpaintOverlap = false, fitSourceColors = false, dryRun, json: jsonMode } = parsed;
+  const { action, positional, output, palette, edits, compactPaths = false, illustrationSource, svgSource, viewBoxSize, outputWidth, resizeFilter, areaResample, rgb6, localityWebp, quality, sharpChroma, recipeId, expectedSvgDigest, expectedSceneDigest, traceMode, excludeDetail, preserveAlpha = false, fineAlpha = false, recoverFaintEdges = false, reserveElements, densePalette = false, underpaintOverlap = false, fitSourceColors = false, dryRun, json: jsonMode } = parsed;
 
   const ctx = { operation: "build", domain: "scene" } as const;
   function assertExpectedSvg(svgDigest: string): void {
@@ -996,7 +1012,7 @@ export async function runSceneCli(
       try {
         pixels = decodeStrictPng(decodedWebp?.bytes ?? bytes);
         scene = traceRasterScene(pixels, {
-          highDetail: traceMode !== "regular", nativeDetail: traceMode === "native-detail", excludeDetail: polygon, preserveAlpha, fineAlpha, ...(reserveElements === undefined ? {} : { reserveElements }), densePalette, underpaintOverlap, fitSourceColors,
+          highDetail: traceMode !== "regular", nativeDetail: traceMode === "native-detail", excludeDetail: polygon, preserveAlpha, fineAlpha, recoverFaintEdges, ...(reserveElements === undefined ? {} : { reserveElements }), densePalette, underpaintOverlap, fitSourceColors,
         });
       } catch {
         const requiresAlphaOptIn = !preserveAlpha && !densePalette && !fitSourceColors && excludeDetail === undefined

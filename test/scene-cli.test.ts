@@ -160,6 +160,9 @@ describe("fine-alpha trace admission", () => {
   const rejected = [
     ...["trace-png", "trace-webp"].flatMap(action => [
       ["--fine-alpha"],
+      ["--recover-faint-edges", ...required],
+      ["--recover-faint-edges", "--recover-faint-edges", "--fine-alpha", ...required],
+      ["--recover-faint-edges=true", "--fine-alpha", ...required],
       ["--fine-alpha", "--native-detail"],
       ["--fine-alpha", "--preserve-alpha"],
       ["--fine-alpha", "--preserve-alpha", "--regular"],
@@ -176,7 +179,10 @@ describe("fine-alpha trace admission", () => {
       ["--fine-alpha", ...required, "--dry-run"],
     ].map(flags => ({ action, flags }))),
     ...["validate", "inspect", "compile", "rasterize", "export-webp", "revise", "import-svg"]
-      .map(action => ({ action, flags: ["--fine-alpha"] })),
+      .flatMap(action => [
+        { action, flags: ["--fine-alpha"] },
+        { action, flags: ["--recover-faint-edges"] },
+      ]),
   ];
   for (const json of [false, true]) {
     it.each(rejected)(`rejects invalid fine-alpha arguments before file processing (json ${json}, %#)`, async ({ action, flags }) => {
@@ -209,7 +215,7 @@ describe("fine-alpha trace admission", () => {
   for (const format of ["png", "webp"] as const) {
     it(`decodes generated ${format} and publishes the fine-alpha scene through the CLI`, async ({ skip }) => {
       const dir = await makeTestDir();
-      const png = rgbaPng(4, 1, Uint8Array.of(0, 255, 0, 0, 220, 40, 20, 8, 220, 40, 20, 12, 220, 40, 20, 255));
+      const png = rgbaPng(5, 1, Uint8Array.of(0, 255, 0, 0, 220, 40, 20, 8, 220, 40, 20, 12, 220, 40, 20, 255, 220, 40, 20, 7));
       let bytes: Uint8Array = png;
       let pixels = decodeStrictPng(png);
       if (format === "webp") {
@@ -218,7 +224,7 @@ describe("fine-alpha trace admission", () => {
         const recipe = createRasterDerivativeRecipe({
           recipeId: "fine-alpha-test", recipeRevision: 1, sourceSha256: computeSha256(png), sourceMime: "image/png",
           processor: encoder.processor,
-          output: { mime: "image/webp", width: 4, height: 1, fit: "contain-pad", colorSpace: "srgb", metadata: "stripped",
+          output: { mime: "image/webp", width: 5, height: 1, fit: "contain-pad", colorSpace: "srgb", metadata: "stripped",
             alpha: "preserve", quality: 100, method: 6, filter: "Lanczos" },
         });
         bytes = (await renderRasterDerivative(png, recipe)).bytes;
@@ -249,6 +255,18 @@ describe("fine-alpha trace admission", () => {
       const text = capture();
       expect(await runSceneCli(args.map(arg => arg === "fine.json" ? "text.json" : arg), dir, text.io)).toBe(0);
       expect(text.stdout()).toContain("Traced scene: text.json");
+      const recovery = capture();
+      const recoveryArgs = args.map(arg => arg === "fine.json" ? "edges.json" : arg);
+      expect(await runSceneCli([...recoveryArgs, "--recover-faint-edges", "--json"], dir, recovery.io),
+        recovery.stdout()).toBe(0);
+      const recovered = JSON.parse(await readFile(join(dir, "edges.json"), "utf8"));
+      const expectedRecovery = traceRasterScene(pixels, {
+        nativeDetail: true, preserveAlpha: true, fineAlpha: true, recoverFaintEdges: true, reserveElements: 1,
+      });
+      expect(recovered).toEqual(expectedRecovery);
+      expect(recovered.elements[0]).toMatchObject({ type: "path", d: expect.stringContaining("M4 0") });
+      expect(recovered.elements.slice(1)).toEqual(scene.elements.slice(1));
+      expect(compileScene(recovered).ok).toBe(true);
     });
   }
 
