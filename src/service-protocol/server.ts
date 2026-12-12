@@ -6,9 +6,9 @@ import { MutationMethods } from "./mutation-methods.js";
 import { ReadMethods } from "./read-methods.js";
 import { StudioSession } from "./session.js";
 import {
-  BRAND_PLAN_METHODS, BRAND_READ_METHODS, BRAND_READ_METHODS_1_2, createStudioCapabilitiesV1_1, createStudioCapabilitiesV1_2, isKnownMethod,
+  BRAND_PLAN_METHODS, BRAND_READ_METHODS, BRAND_READ_METHODS_1_2, createStudioCapabilitiesV1_1, createStudioCapabilitiesV1_2, createStudioCapabilitiesV1_3, isKnownMethod,
   isQualifiedStudioRasterCapability, isUnavailablePlanMethod, STUDIO_CAPABILITIES,
-  SUPPORTED_REQUEST_METHODS, SUPPORTED_REQUEST_METHODS_1_1, SUPPORTED_REQUEST_METHODS_1_2, type SupportedRequestMethod,
+  SUPPORTED_REQUEST_METHODS, SUPPORTED_REQUEST_METHODS_1_1, SUPPORTED_REQUEST_METHODS_1_2, SUPPORTED_REQUEST_METHODS_1_3, type SupportedRequestMethod,
 } from "./v1-registry.js";
 import { ValidationError, validateInboundMessage, validateJsonRpcId, validateResult } from "./v1-validate.js";
 import {
@@ -38,6 +38,7 @@ function negotiate(minVersion: string, maxVersion: string): StudioProtocolVersio
   if (min === null || max === null) return undefined;
   const low = Number(min[1]), high = Number(max[1]);
   if (low > high) return undefined;
+  if (low <= 3 && high >= 3) return "1.3";
   if (low <= 2 && high >= 2) return "1.2";
   if (low <= 1 && high >= 1) return "1.1";
   if (low <= 0 && high >= 0) return "1.0";
@@ -157,7 +158,7 @@ export class StudioServer {
         protocol: STUDIO_PROTOCOL_IDENTIFIER, selectedVersion,
         server: { name: "tfsb-studio-service", version: TOOL_VERSION },
         sessionNonce: this.#session.nonce,
-        capabilities: selectedVersion === "1.0" ? STUDIO_CAPABILITIES : selectedVersion === "1.1" ? createStudioCapabilitiesV1_1(this.#session.rasterCapability) : createStudioCapabilitiesV1_2(this.#session.rasterCapability),
+        capabilities: selectedVersion === "1.0" ? STUDIO_CAPABILITIES : selectedVersion === "1.1" ? createStudioCapabilitiesV1_1(this.#session.rasterCapability) : selectedVersion === "1.2" ? createStudioCapabilitiesV1_2(this.#session.rasterCapability) : createStudioCapabilitiesV1_3(this.#session.rasterCapability),
       };
       validateResult("initialize", result);
       this.#sendResult(message.id, result);
@@ -189,7 +190,7 @@ export class StudioServer {
     }
     const isBrandMethod = (BRAND_READ_METHODS as readonly string[]).includes(message.method) || (BRAND_PLAN_METHODS as readonly string[]).includes(message.method);
     const isBrandMethodV1_2 = (BRAND_READ_METHODS_1_2 as readonly string[]).includes(message.method);
-    if (isBrandMethod && this.#session.negotiatedVersion === "1.0" || isBrandMethodV1_2 && this.#session.negotiatedVersion !== "1.2") { this.#sendError("id" in message ? message.id : null, new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE")); return; }
+    if (isBrandMethod && this.#session.negotiatedVersion === "1.0" || isBrandMethodV1_2 && this.#session.negotiatedVersion !== "1.2" && this.#session.negotiatedVersion !== "1.3") { this.#sendError("id" in message ? message.id : null, new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE")); return; }
     if (message.method === "brand.visual.evidence.get" && !isQualifiedStudioRasterCapability(this.#session.rasterCapability)) { this.#sendError(message.id, new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE")); return; }
     if ((message.method === "brand.qa.baseline.plan" || message.method === "brand.export.plan") && !isQualifiedStudioRasterCapability(this.#session.rasterCapability)) { this.#sendError(message.id, new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE")); return; }
     if (message.method === "source.open" && this.#session.negotiatedVersion === "1.0") {
@@ -198,11 +199,22 @@ export class StudioServer {
     }
     if (message.method === "$/cancelRequest") { this.#session.cancel(message.params.id); return; }
     if (message.method === "shutdown") { await this.#shutdown(message.id); return; }
-    const supported = this.#session.negotiatedVersion === "1.2" ? SUPPORTED_REQUEST_METHODS_1_2 : this.#session.negotiatedVersion === "1.1" ? SUPPORTED_REQUEST_METHODS_1_1 : SUPPORTED_REQUEST_METHODS;
+    const supported = this.#session.negotiatedVersion === "1.3" ? SUPPORTED_REQUEST_METHODS_1_3 : this.#session.negotiatedVersion === "1.2" ? SUPPORTED_REQUEST_METHODS_1_2 : this.#session.negotiatedVersion === "1.1" ? SUPPORTED_REQUEST_METHODS_1_1 : SUPPORTED_REQUEST_METHODS;
     if (!(supported as readonly string[]).includes(message.method)) { this.#sendError(message.id, new ProtocolError("METHOD_NOT_FOUND")); return; }
     const method = message.method as SupportedRequestMethod;
     if (method === "initialize" || method === "shutdown") return;
     if (this.#session.hasRequest(message.id)) { this.#sendError(message.id, new ProtocolError("INVALID_REQUEST_ID")); return; }
+    if (method === "illustration.open" || method === "illustration.preview.get") {
+      try {
+        const result = await this.#session.scheduler.submit(message.id, `session:${method}`, async (signal) => {
+          if (method === "illustration.open") return this.#session.illustrationOpen((message.params as { readonly directory: string }).directory, signal);
+          return this.#session.illustrationPreview((message.params as { readonly derivativeHandle: string }).derivativeHandle, signal);
+        });
+        validateResult(method, result);
+        this.#sendResult(message.id, result);
+      } catch (error) { this.#sendError(message.id, toProtocolError(error)); }
+      return;
+    }
     const progress = (stage: StudioProgressStage, completed: number, total?: number): void => {
       if (!this.#clientProgress || this.#closed) return;
       this.#write({ jsonrpc: "2.0", method: "$/progress", params: { requestId: message.id, stage, completed, ...(total === undefined ? {} : { total }) } });

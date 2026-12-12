@@ -30,12 +30,16 @@ describe("Studio brand protocol negotiation", () => {
     ["1.0", "1.2", "1.2"],
     ["1.1", "1.2", "1.2"],
     ["1.2", "1.2", "1.2"],
+    ["1.0", "1.3", "1.3"],
+    ["1.2", "1.3", "1.3"],
+    ["1.3", "1.3", "1.3"],
+    ["1.3", "1.9", "1.3"],
   ])("selects the highest supported minor in %s..%s", async (min, max, selected) => {
     const response = await request(min, max);
     expect(response.result.selectedVersion).toBe(selected);
   });
 
-  it.each([["1.3", "1.9"], ["2.0", "2.1"], ["1.1", "1.0"], ["1", "1.1"], ["wat", "1.1"]])(
+  it.each([["1.4", "1.9"], ["2.0", "2.1"], ["1.1", "1.0"], ["1", "1.1"], ["wat", "1.1"]])(
     "rejects unsupported or malformed range %s..%s",
     async (min, max) => expect(await request(min, max)).toMatchObject({ error: { data: { code: "PROTOCOL_VERSION_UNSUPPORTED" } } }),
   );
@@ -66,4 +70,12 @@ describe("Studio brand protocol negotiation", () => {
     expect(response.result.capabilities.brand.visualEvidence).toEqual({ available: false });
     expect(Object.keys(response.result.capabilities.brand).sort()).toEqual(["limits", "methods", "raster", "schemaVersion", "sourcePurposes", "visualEvidence"]);
   });
+  it("preserves the1.2 capability surface and adds only the read-only illustration capability in1.3", async () => {
+    const previous = await request("1.2", "1.2");
+    const current = await request("1.3", "1.3");
+    const { illustration, ...base } = current.result.capabilities;
+    expect(base).toEqual(previous.result.capabilities);
+    expect(illustration).toEqual({ schemaVersion: 1, methods: { open: true, previewGet: true }, limits: { maxPreviewBytes: 4_194_304, maxDimension: 1_024, maxPixels: 1_048_576, maxDerivativeHandles: 4 }, state: "read-only" });
+  });
+
 });

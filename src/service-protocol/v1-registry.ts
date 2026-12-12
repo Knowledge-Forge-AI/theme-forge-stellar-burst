@@ -38,6 +38,11 @@ export const SUPPORTED_REQUEST_METHODS_1_2 = [
   ...SUPPORTED_REQUEST_METHODS_1_1,
   ...BRAND_READ_METHODS_1_2,
 ] as const;
+export const ILLUSTRATION_METHODS_1_3 = ["illustration.open", "illustration.preview.get"] as const;
+export const SUPPORTED_REQUEST_METHODS_1_3 = [
+  ...SUPPORTED_REQUEST_METHODS_1_2,
+  ...ILLUSTRATION_METHODS_1_3,
+] as const;
 
 export const SUPPORTED_CLIENT_NOTIFICATION_METHODS = ["initialized", "$/cancelRequest", "exit"] as const;
 export const SERVER_NOTIFICATION_METHODS = ["$/progress"] as const;
@@ -59,10 +64,15 @@ export const ADVERTISED_METHODS_1_2 = [
   ...SUPPORTED_CLIENT_NOTIFICATION_METHODS,
   ...SERVER_NOTIFICATION_METHODS,
 ] as const;
+export const ADVERTISED_METHODS_1_3 = [
+  ...SUPPORTED_REQUEST_METHODS_1_3,
+  ...SUPPORTED_CLIENT_NOTIFICATION_METHODS,
+  ...SERVER_NOTIFICATION_METHODS,
+] as const;
 
-export const KNOWN_METHODS = [...ADVERTISED_METHODS_1_2, ...UNAVAILABLE_PLAN_METHODS] as const;
+export const KNOWN_METHODS = [...ADVERTISED_METHODS_1_3, ...UNAVAILABLE_PLAN_METHODS] as const;
 
-export type SupportedRequestMethod = typeof SUPPORTED_REQUEST_METHODS_1_2[number];
+export type SupportedRequestMethod = typeof SUPPORTED_REQUEST_METHODS_1_3[number];
 export type SupportedClientNotificationMethod = typeof SUPPORTED_CLIENT_NOTIFICATION_METHODS[number];
 export type UnavailablePlanMethod = typeof UNAVAILABLE_PLAN_METHODS[number];
 export type KnownMethod = typeof KNOWN_METHODS[number];
@@ -164,6 +174,18 @@ export function createStudioCapabilitiesV1_2(capability: RasterCapabilityStatus 
         maxDimension: 1024, maxPixels: 1_048_576, maxArtifactBytes: 6_291_456,
         maxAggregateArtifactBytes: 8_388_608, maxResultBytes: 12_582_912, maxArtifacts: 2,
       }) : Object.freeze({ available: false }),
+    }),
+  });
+}
+
+export function createStudioCapabilitiesV1_3(capability: RasterCapabilityStatus | undefined) {
+  return Object.freeze({
+    ...createStudioCapabilitiesV1_2(capability),
+    illustration: Object.freeze({
+      schemaVersion: 1,
+      methods: Object.freeze({ open: true, previewGet: true }),
+      limits: Object.freeze({ maxPreviewBytes: 4_194_304, maxDimension: 1_024, maxPixels: 1_048_576, maxDerivativeHandles: 4 }),
+      state: "read-only",
     }),
   });
 }

@@ -57,3 +57,23 @@ QA-profile cursors bind version 1.2, method, project, page size, project and QA
 digests, and last profile ID. Visual evidence uses PNG/base64 only and the
 closed limits and digest projection in ADR 0020. It never transports SVG,
 HTML, CSS, filesystem paths, renderer paths, receipts, or persistent files.
+
+## Protocol 1.3 (candidate)
+
+This isolated candidate adds the read-only illustration service surface. The
+exact additional artifacts are `inventory-1.3.json`,
+`requests-1.3.schema.json`, and `results-1.3.schema.json`. The two typed
+methods are `illustration.open` (native-host-only carrier directory input) and
+`illustration.preview.get` (opaque derivative handle only). A 1.3 initialize
+result adds the closed read-only illustration capability with preview bounds of
+4 MiB, 1,024 pixels per axis, 1,048,576 pixels, and at most four derivative
+handles. Snapshot metadata permits source/derivative metadata up to 32 MiB,
+16,384 pixels per axis, and 16,777,216 pixels; image-byte decoding remains a
+separate native/source responsibility.
+
+The 1.3 schemas preserve the 1.0, 1.1, and 1.2 files byte-for-byte. The
+packaging candidate requires exact authenticated SHA-256 values for all four
+versions; a legacy manifest containing only 1.0 through 1.2 remains valid to
+its existing validator, while a 1.3 candidate must carry all three new schema
+hashes. Examples are documentation fixtures and are not an authority or
+provider/runtime qualification.

@@ -145,7 +145,7 @@ function baselineTarget(qaCase: BrandQaBaselineCase): BrandVisualTarget {
 }
 
 export async function executeBrandVisualEvidence(session: StudioSession, project: LoadedProject, projectDigest: Sha256Digest, params: BrandVisualEvidenceParams, signal: AbortSignal): Promise<BrandVisualEvidenceResult> {
-  if (session.negotiatedVersion !== "1.2" || !isQualifiedStudioRasterCapability(session.rasterCapability)) throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
+  if ((session.negotiatedVersion !== "1.2" && session.negotiatedVersion !== "1.3") || !isQualifiedStudioRasterCapability(session.rasterCapability)) throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
   if (project.brand?.brandSystemDigest === undefined) throw new ProtocolError("DOMAIN_OPERATION_FAILED");
   const descriptor = session.rasterCapability.qa.descriptor;
   const renderer = Object.freeze({ id: descriptor.id, version: descriptor.version, qualificationId: descriptor.qualificationId, platformClaim: descriptor.platformClaim });
