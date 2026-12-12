@@ -60,9 +60,9 @@ describe("Studio brand plan methods", () => {
     await session.shutdown();
   });
 
-  it("does not register raster plans when the qualified capability is unavailable", async () => {
+  it.each(["1.1", "1.2", "1.3"] as const)("does not register raster plans when the qualified capability is unavailable (%s)", async (version) => {
     const root = await createDeriveProject(); roots.push(root);
-    const session = new StudioSession(); await session.negotiate("1.1"); session.rasterCapability = { available: false, code: "EXPORT_CAPABILITY_UNAVAILABLE", reason: "test" };
+    const session = new StudioSession(); await session.negotiate(version); session.rasterCapability = { available: false, code: "EXPORT_CAPABILITY_UNAVAILABLE", reason: "test" };
     const opened = await session.handles.openProject(await realpath(root)) as { readonly projectHandle: string };
     const methods = new MutationMethods(session);
     await expect(execute(methods, "brand.qa.baseline.plan", { sessionNonce: session.nonce, projectHandle: opened.projectHandle, profileId: "profile", caseId: "case" })).rejects.toMatchObject({ symbolicCode: "METHOD_CAPABILITY_UNAVAILABLE" });
@@ -113,7 +113,7 @@ describe("Studio brand plan methods", () => {
     await session.shutdown();
   });
 
-  it("plans and applies all advertised brand mutations under protocol version 1.2", async () => {
+  it.each(["1.2", "1.3"] as const)("plans and applies all advertised brand mutations under protocol version 1.2 (%s)", async (version) => {
     const deriveRoot = await createDeriveProject(); roots.push(deriveRoot);
     const producer = await createConsumerBundle(); const consumer = await createConsumerProject(); roots.push(producer.root, consumer);
     const rasterRoot = await setupRasterProject(roots, { qa: true });
@@ -140,7 +140,7 @@ describe("Studio brand plan methods", () => {
     const seedBaseline = await planBrandQaBaselineUpdate({ root: rasterRoot, profileId: "visual", caseId: "golden", renderer: capability.qa, create: { asset: "fixture-mark-on-light", size: [16, 16], background: "transparent" } });
     await executeBrandQaBaselineUpdatePlan(seedBaseline);
 
-    const session = new StudioSession(); await session.negotiate("1.2"); session.rasterCapability = capability;
+    const session = new StudioSession(); await session.negotiate(version); session.rasterCapability = capability;
     const deriveOpened = await session.handles.openProject(await realpath(deriveRoot)) as { readonly projectHandle: string };
     const consumerProject = await session.handles.openProject(await realpath(consumer)) as { readonly projectHandle: string };
     const consumerSource = await session.handles.openSource(await realpath(producer.archive), { purpose: "brand-bundle" }) as { readonly sourceHandle: string };

@@ -118,6 +118,9 @@ function createPackageFixture(options: FixtureOptions = {}): { root: string; tar
     "inventory-1.2.json": JSON.stringify({ schema: "inventory-1.2", version: "1.2" }),
     "requests-1.2.schema.json": JSON.stringify({ schema: "requests-1.2", type: "object" }),
     "results-1.2.schema.json": JSON.stringify({ schema: "results-1.2", type: "object" }),
+    "inventory-1.3.json": JSON.stringify({ schema: "inventory-1.3", version: "1.3" }),
+    "requests-1.3.schema.json": JSON.stringify({ schema: "requests-1.3", type: "object" }),
+    "results-1.3.schema.json": JSON.stringify({ schema: "results-1.3", type: "object" }),
     "envelope.schema.json": JSON.stringify({ schema: "envelope-v1", type: "object" }),
     "README.md": "# Studio Protocol v1\nMaintained protocol schemas.\n",
   };
@@ -184,7 +187,7 @@ describe("TFSB71P2-H Burst helper manifest handoff", () => {
       expect(manifest.native.abi).toBe(DIRECTORY_SNAPSHOT_BACKEND_ABI);
       expect(manifest.native.artifact).toBe("darwin-arm64");
       expect(manifest.runtime.engine).toBe(">=22");
-      expect(manifest.protocol.supportedVersions).toEqual(["1.0", "1.1", "1.2"]);
+      expect(manifest.protocol.supportedVersions).toEqual(["1.0", "1.1", "1.2", "1.3"]);
 
       // Verify manifestDigest is self-consistent
       const expectedDigest = computeManifestDigest(manifest);

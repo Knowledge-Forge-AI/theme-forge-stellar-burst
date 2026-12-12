@@ -96,6 +96,7 @@ export class StudioSession {
   readonly plans: PlanRegistry;
   readonly scheduler = new ReadScheduler();
   readonly cursors: CursorCodec;
+  #illustrationRegistry: Promise<import("./illustration-registry.js").IllustrationRegistry> | undefined;
   readonly #mutations = new Map<string, ActiveMutation>();
   negotiatedVersion: StudioProtocolVersion | undefined;
   rasterCapability: RasterCapabilityStatus | undefined;
@@ -117,7 +118,36 @@ export class StudioSession {
   async negotiate(version: StudioProtocolVersion): Promise<void> {
     if (this.negotiatedVersion !== undefined) throw new ProtocolError("INVALID_REQUEST");
     this.negotiatedVersion = version;
-    if (version === "1.1" || version === "1.2") this.rasterCapability = await loadRasterCapability();
+    if (version !== "1.0") this.rasterCapability = await loadRasterCapability();
+  }
+
+  async illustrationOpen(directory: string, signal: AbortSignal): Promise<import("./illustration-registry.js").IllustrationSnapshot> {
+    this.checkCancelled(signal);
+    const registry = await this.#loadIllustrationRegistry();
+    this.checkCancelled(signal);
+    try {
+      // Once the registry begins opening, it may commit a replacement and
+      // dispose the previous carrier before resolving. Cancellation remains
+      // valid before this call, but is advisory after the commit-capable
+      // operation begins: returning a committed snapshot is safer than
+      // reporting REQUEST_CANCELLED while leaving its handles undelivered.
+      return await registry.openFromNativeHost(directory);
+    } catch (error) {
+      throw mapIllustrationError(error);
+    }
+  }
+
+  async illustrationPreview(derivativeHandle: string, signal: AbortSignal): Promise<import("./illustration-registry.js").IllustrationPreview> {
+    this.checkCancelled(signal);
+    const registry = await this.#loadIllustrationRegistry();
+    this.checkCancelled(signal);
+    try {
+      const preview = await registry.preview(derivativeHandle);
+      this.checkCancelled(signal);
+      return preview;
+    } catch (error) {
+      throw mapIllustrationError(error);
+    }
   }
 
   validateNonce(value: string): boolean {
@@ -166,6 +196,7 @@ export class StudioSession {
     this.cancelAll();
     await this.plans.shutdown();
     await this.idle();
+    await this.#closeIllustrationRegistry();
     await this.handles.dispose();
     this.cursors.destroy();
     this.initialized = false;
@@ -175,8 +206,30 @@ export class StudioSession {
   destroy(): void {
     this.cancelAll();
     void this.plans.shutdown();
+    void this.#illustrationRegistry?.then((registry) => registry.close()).catch(() => undefined);
     this.handles.clear();
     this.cursors.destroy();
     this.initialized = false;
   }
+
+  async #loadIllustrationRegistry(): Promise<import("./illustration-registry.js").IllustrationRegistry> {
+    if (this.shuttingDown) throw new ProtocolError("SESSION_NOT_INITIALIZED");
+    this.#illustrationRegistry ??= import("./illustration-registry.js").then(({ IllustrationRegistry }) => new IllustrationRegistry());
+    return this.#illustrationRegistry;
+  }
+
+  async #closeIllustrationRegistry(): Promise<void> {
+    const registry = this.#illustrationRegistry;
+    if (registry !== undefined) await registry.then((value) => value.close()).catch(() => undefined);
+  }
+}
+
+function mapIllustrationError(error: unknown): unknown {
+  if (error instanceof ProtocolError) return error;
+  const code = typeof error === "object" && error !== null && "code" in error ? (error as { readonly code?: unknown }).code : undefined;
+  if (code === "SESSION_CLOSED") return new ProtocolError("SESSION_NOT_INITIALIZED");
+  if (code === "SOURCE_INVALID" || code === "SOURCE_CHANGED" || code === "HANDLE_INVALID" || code === "HANDLE_STALE" || code === "DERIVATIVE_LIMIT" || code === "PREVIEW_LIMIT" || code === "PREVIEW_INVALID") {
+    return new ProtocolError("DOMAIN_OPERATION_FAILED");
+  }
+  return new ProtocolError("INTERNAL_ERROR");
 }

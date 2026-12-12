@@ -103,7 +103,7 @@ function tokenItems(project: LoadedProject): readonly BrandTokenItem[] {
 function page<T>(session: StudioSession, method: CursorScope["method"], projectHandle: ProjectHandle, pageSize: number, cursor: string | undefined, viewDigest: Sha256Digest, items: readonly T[], key: (item: T) => string): BrandPage<T> {
   const scope: CursorScope = { method: method as Extract<CursorScope, { readonly kind: "project" }>["method"], kind: "project", handle: projectHandle } as CursorScope;
   const protocolVersion = session.negotiatedVersion;
-  if (protocolVersion !== "1.1" && protocolVersion !== "1.2") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
+  if (protocolVersion !== "1.1" && protocolVersion !== "1.2" && protocolVersion !== "1.3") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
   const decoded = cursor === undefined ? undefined : session.cursors.decode(cursor, scope, pageSize, protocolVersion);
   if (decoded !== undefined && decoded.viewDigest !== viewDigest) throw new ProtocolError("CURSOR_STALE");
   if (decoded?.lastKey.kind !== undefined && decoded.lastKey.kind !== "brand") throw new ProtocolError("CURSOR_INVALID");
@@ -174,7 +174,7 @@ export function brandReadLane(session: StudioSession, method: StudioBrandReadMet
 }
 
 export async function executeBrandRead(session: StudioSession, method: StudioBrandReadMethodLatest, params: unknown, signal: AbortSignal): Promise<unknown> {
-  if (session.negotiatedVersion !== "1.1" && session.negotiatedVersion !== "1.2") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
+  if (session.negotiatedVersion !== "1.1" && session.negotiatedVersion !== "1.2" && session.negotiatedVersion !== "1.3") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
   check(signal);
   try {
     const base = params as BrandProjectParams;
@@ -207,7 +207,7 @@ export async function executeBrandRead(session: StudioSession, method: StudioBra
       const nodes = graph.topologicalOrder.map((recipe) => { const node = graph.nodes.get(recipe.id)!; const state = states.get(recipe.target_asset); const operations = recipe.operations.map((operation) => operation.operation); return Object.freeze({ recipeId: recipe.id, sourceAsset: recipe.source_asset, targetAsset: recipe.target_asset, dependencies: node.dependencies, dependents: node.dependents, operations: Object.freeze(operations), operationDigest: digest(recipe.operations), depth: depthFor(recipe.id, deps, memo), targetState: state?.state ?? "missing", receiptDigest: state?.receiptDigest ?? null }); });
       result = Object.freeze({ recipeDigest: brand.recipesDigest, graphDigest: digest(nodes), nodes: Object.freeze(nodes), affectedTargetCount: new Set(nodes.map((node) => node.targetAsset)).size, ownershipConflicts: derived.entries.filter((entry) => !["current", "missing-target"].includes(entry.state)).length } satisfies BrandRecipeGraphResult);
     } else if (method === "brand.qa.profile.list") {
-      if (session.negotiatedVersion !== "1.2") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
+      if (session.negotiatedVersion !== "1.2" && session.negotiatedVersion !== "1.3") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
       const value = params as BrandQaProfileListParams; const brand = requireBrand(project.loaded); const qa = brand.qaModel;
       if (qa === undefined || brand.qaDigest === undefined || brand.brandSystemDigest === undefined) throw new ProtocolError("DOMAIN_OPERATION_FAILED");
       const items: BrandQaProfileListItem[] = qa.profiles.map((profile) => {
@@ -220,7 +220,7 @@ export async function executeBrandRead(session: StudioSession, method: StudioBra
       result = page(session, method, value.projectHandle, value.pageSize, value.cursor, view, items, (item) => item.id);
     } else if (method === "brand.qa.profile.get") {
       const value = params as BrandQaProfileParams; const brand = requireBrand(project.loaded); const qa = brand.qaModel; if (qa === undefined || brand.qaDigest === undefined || brand.brandSystemDigest === undefined) throw new ProtocolError("DOMAIN_OPERATION_FAILED"); const profile = qa.profiles.find((item) => item.id === value.profileId); if (profile === undefined) throw new ProtocolError("DOMAIN_OPERATION_FAILED"); const cases = profile.cases.map((id) => qa.cases.find((item) => item.id === id)!).sort((a, b) => compareUtf8(a.id, b.id)); const visual = cases.filter(isBrandQaVisualCase); const targetCounts = new Map(cases.map((item) => [item.id, resolvedQaTargets(project.loaded, item)])); const resolvedTargetCount = cases.reduce((count, item) => count + targetCounts.get(item.id)!, 0); const evaluationCount = cases.reduce((count, item) => count + targetCounts.get(item.id)! * (isBrandQaVisualCase(item) ? item.sizes.length * item.backgrounds.length : 1), 0);
-      if (session.negotiatedVersion === "1.2") {
+      if (session.negotiatedVersion === "1.2" || session.negotiatedVersion === "1.3") {
         const publicCases = cases.map((item) => { if (item.kind !== "baseline") return item; const { baselinePath: _baselinePath, ...publicCase } = item; return Object.freeze(publicCase); });
         const baselines = visual.flatMap((item) => item.kind === "baseline" ? [{ caseId: item.id, digest: project.loaded.snapshot.files.get(item.baselinePath)?.digest ?? null }] : []);
         result = Object.freeze({ profile, cases: Object.freeze(publicCases), resolvedTargetCount, evaluationCount, qaDigest: brand.qaDigest, brandSystemDigest: brand.brandSystemDigest, baselines: Object.freeze(baselines), raster: Object.freeze({ available: raster.available }) });
@@ -258,7 +258,7 @@ function envelope(session: StudioSession, method: StudioBrandPlanMethod, authori
 }
 
 export async function createBrandPlanAuthority(session: StudioSession, method: StudioBrandPlanMethod, params: unknown, signal: AbortSignal, progress: MutationProgress): Promise<PlanAuthority<any>> {
-  if (session.negotiatedVersion !== "1.1" && session.negotiatedVersion !== "1.2") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
+  if (session.negotiatedVersion !== "1.1" && session.negotiatedVersion !== "1.2" && session.negotiatedVersion !== "1.3") throw new ProtocolError("METHOD_CAPABILITY_UNAVAILABLE");
   check(signal); progress("snapshot", 0, 1);
   const base = params as BrandProjectParams; const project = await loadedProject(session, base.projectHandle); const raster = frozenRaster(session); progress("snapshot", 1, 1); progress("plan", 0, 1);
   let authority: PlanAuthority<any>;

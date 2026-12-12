@@ -1,12 +1,15 @@
+import type { IllustrationPreview, IllustrationSnapshot } from "./illustration-registry.js";
+
 export const STUDIO_PROTOCOL_IDENTIFIER = "tfsb.studio" as const;
 export const STUDIO_PROTOCOL_VERSION = "1.0" as const;
 export const STUDIO_PROTOCOL_VERSION_1_0 = "1.0" as const;
 export const STUDIO_PROTOCOL_VERSION_1_1 = "1.1" as const;
 export const STUDIO_PROTOCOL_VERSION_1_2 = "1.2" as const;
-export const STUDIO_PROTOCOL_LATEST_VERSION = STUDIO_PROTOCOL_VERSION_1_2;
+export const STUDIO_PROTOCOL_VERSION_1_3 = "1.3" as const;
+export const STUDIO_PROTOCOL_LATEST_VERSION = STUDIO_PROTOCOL_VERSION_1_3;
 
 export type ProtocolVersionV1 = typeof STUDIO_PROTOCOL_VERSION;
-export type StudioProtocolVersion = typeof STUDIO_PROTOCOL_VERSION_1_0 | typeof STUDIO_PROTOCOL_VERSION_1_1 | typeof STUDIO_PROTOCOL_VERSION_1_2;
+export type StudioProtocolVersion = typeof STUDIO_PROTOCOL_VERSION_1_0 | typeof STUDIO_PROTOCOL_VERSION_1_1 | typeof STUDIO_PROTOCOL_VERSION_1_2 | typeof STUDIO_PROTOCOL_VERSION_1_3;
 export type JsonRpcId = string | number;
 export type WorkspaceHandle = `workspace_${string}`;
 export type ProjectHandle = `project_${string}`;
@@ -200,6 +203,30 @@ export interface InitializeResultV1_2 {
   readonly capabilities: StudioCapabilitiesV1_2;
 }
 
+export interface StudioIllustrationCapabilityV1_3 {
+  readonly schemaVersion: 1;
+  readonly methods: { readonly open: true; readonly previewGet: true };
+  readonly limits: {
+    readonly maxPreviewBytes: 4_194_304;
+    readonly maxDimension: 1_024;
+    readonly maxPixels: 1_048_576;
+    readonly maxDerivativeHandles: 4;
+  };
+  readonly state: "read-only";
+}
+
+export interface StudioCapabilitiesV1_3 extends StudioCapabilitiesV1_2 {
+  readonly illustration: StudioIllustrationCapabilityV1_3;
+}
+
+export interface InitializeResultV1_3 {
+  readonly protocol: "tfsb.studio";
+  readonly selectedVersion: "1.3";
+  readonly server: { readonly name: "tfsb-studio-service"; readonly version: string };
+  readonly sessionNonce: string;
+  readonly capabilities: StudioCapabilitiesV1_3;
+}
+
 export interface SessionParams { readonly sessionNonce: string }
 export interface WorkspaceOpenParams extends SessionParams { readonly path: string }
 export interface ProjectOpenParams extends SessionParams { readonly path: string; readonly mode?: ProjectOpenMode }
@@ -345,6 +372,16 @@ export type BrandVisualEvidenceParams =
   | (BrandProjectParams & { readonly kind: "qa-baseline"; readonly profileId: string; readonly caseId: string })
   | (BrandProjectParams & { readonly kind: "brand-diff"; readonly sourceHandle: SourceHandle; readonly target: BrandVisualTarget; readonly width: number; readonly height: number; readonly background: string });
 
+export interface IllustrationOpenParams extends SessionParams {
+  /** Native-host-only absolute carrier directory; never returned to clients. */
+  readonly directory: string;
+  readonly purpose: "illustration-carrier";
+}
+
+export interface IllustrationPreviewGetParams extends SessionParams {
+  readonly derivativeHandle: string;
+}
+
 export type StudioRequest =
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "initialize"; readonly params: InitializeParams | InitializeParamsV1_1 }
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "shutdown"; readonly params: SessionParams }
@@ -385,6 +422,8 @@ export type StudioRequest =
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "brand.consumer.install.plan"; readonly params: BrandConsumerPlanParams }
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "brand.consumer.sync.plan"; readonly params: BrandConsumerPlanParams }
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "brand.export.plan"; readonly params: BrandExportPlanParams }
+  | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "illustration.open"; readonly params: IllustrationOpenParams }
+  | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "illustration.preview.get"; readonly params: IllustrationPreviewGetParams }
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "plan.discard"; readonly params: PlanDiscardParams }
   | { readonly jsonrpc: "2.0"; readonly id: JsonRpcId; readonly method: "plan.apply"; readonly params: PlanApplyParams };
 
@@ -797,7 +836,7 @@ export type BrandConsumerInstallPlanResult = StudioPlanResult<ConsumerPlanSummar
 export type BrandConsumerSyncPlanResult = StudioPlanResult<ConsumerPlanSummary>;
 export type BrandExportPlanResult = StudioPlanResult<BrandRasterExportPlanSummary>;
 export type StudioResult =
-  | InitializeResult | InitializeResultV1_1 | InitializeResultV1_2 | WorkspaceOpenResult | ProjectOpenResponse | SourceOpenResult
+  | InitializeResult | InitializeResultV1_1 | InitializeResultV1_2 | InitializeResultV1_3 | IllustrationSnapshot | IllustrationPreview | WorkspaceOpenResult | ProjectOpenResponse | SourceOpenResult
   | WorkspaceStatusResult | ProjectListResult | AssetListResult | AssetGetResult
   | AssetValidationResult | AssetDiffResult | SourceAnalyzeResult | PreviewStatusResult
   | AssetEditPlanResult | ProjectImportPlanResult | ProjectReconcilePlanResult
@@ -846,6 +885,12 @@ export const V1_2_TYPE_METHODS = [
   ...V1_1_TYPE_METHODS.slice(39),
 ] as const;
 
+export const V1_3_TYPE_METHODS = [
+  ...V1_2_TYPE_METHODS.slice(0, 39),
+  "illustration.open", "illustration.preview.get",
+  ...V1_2_TYPE_METHODS.slice(39),
+] as const;
+
 export const V1_TYPE_ERROR_CODES = [
   "PARSE_ERROR", "INVALID_REQUEST", "METHOD_NOT_FOUND", "INVALID_PARAMS", "INTERNAL_ERROR",
   "INVALID_REQUEST_ID", "PROTOCOL_VERSION_UNSUPPORTED", "SESSION_NOT_INITIALIZED",
@@ -856,8 +901,8 @@ export const V1_TYPE_ERROR_CODES = [
 ] as const satisfies readonly StudioErrorCode[];
 
 type TypedMethod = StudioInboundMessage["method"] | StudioProgressNotification["method"];
-type MethodInventoryComplete = Exclude<TypedMethod, typeof V1_2_TYPE_METHODS[number]> extends never
-  ? Exclude<typeof V1_2_TYPE_METHODS[number], TypedMethod> extends never ? true : false
+type MethodInventoryComplete = Exclude<TypedMethod, typeof V1_3_TYPE_METHODS[number]> extends never
+  ? Exclude<typeof V1_3_TYPE_METHODS[number], TypedMethod> extends never ? true : false
   : false;
 type ErrorInventoryComplete = Exclude<StudioErrorCode, typeof V1_TYPE_ERROR_CODES[number]> extends never
   ? Exclude<typeof V1_TYPE_ERROR_CODES[number], StudioErrorCode> extends never ? true : false

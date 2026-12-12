@@ -63,8 +63,8 @@ export const CANONICAL_TARGET_FOR_ARTIFACT = Object.freeze({
   "darwin-x64": "x86_64-darwin",
 });
 
-/** @type {readonly ["1.0", "1.1", "1.2"]} */
-export const REQUIRED_PROTOCOL_VERSIONS = Object.freeze(["1.0", "1.1", "1.2"]);
+/** @type {readonly ["1.0", "1.1", "1.2", "1.3"]} */
+export const REQUIRED_PROTOCOL_VERSIONS = Object.freeze(["1.0", "1.1", "1.2", "1.3"]);
 
 /** @type {Readonly<Record<string, { inventory: string; requests: string; results: string }>>} */
 export const PROTOCOL_FILES_BY_VERSION = Object.freeze({
@@ -82,6 +82,11 @@ export const PROTOCOL_FILES_BY_VERSION = Object.freeze({
     inventory: "protocol/tfsb-studio-v1/inventory-1.2.json",
     requests: "protocol/tfsb-studio-v1/requests-1.2.schema.json",
     results: "protocol/tfsb-studio-v1/results-1.2.schema.json",
+  },
+  "1.3": {
+    inventory: "protocol/tfsb-studio-v1/inventory-1.3.json",
+    requests: "protocol/tfsb-studio-v1/requests-1.3.schema.json",
+    results: "protocol/tfsb-studio-v1/results-1.3.schema.json",
   },
 });
 
