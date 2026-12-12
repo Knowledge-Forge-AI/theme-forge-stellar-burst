@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { mkdir, open, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,9 +34,18 @@ function parseArgs(argv) {
  */
 async function readRegularJson(root, relativePath) {
   const path = resolve(root, relativePath);
-  const info = await lstat(path);
-  if (!info.isFile() || info.isSymbolicLink()) throw new Error(`protocol source is not a regular file: ${basename(path)}`);
-  const bytes = await readFile(path);
+  // Open once without following links, then check and read that same handle,
+  // so the file cannot be swapped between the check and the read.
+  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW).catch(() => {
+    throw new Error(`protocol source is not a regular file: ${basename(path)}`);
+  });
+  let bytes;
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error(`protocol source is not a regular file: ${basename(path)}`);
+    bytes = await handle.readFile();
+  } finally {
+    await handle.close();
+  }
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
