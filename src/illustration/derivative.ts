@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { basename, dirname, isAbsolute } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import { decodeStrictPng } from "../brand/raster-capability.js";
@@ -32,6 +32,8 @@ export const DERIVATIVE_LIMITS = Object.freeze({
   maxPixels: 16_777_216,
   maxProcessOutputBytes: 32 * 1_048_576,
   maxProbeOutputBytes: 256 * 1_024,
+  localExecutableBytes: 64 * 1_048_576,
+  localPathBytes: 4_096,
   processTimeoutMs: 15_000,
   killGraceMs: 500,
 });
@@ -44,7 +46,11 @@ export interface ImageMagickProcessorDescriptorV1 {
   readonly kind: "imagemagick";
   readonly executable: typeof MAGICK_EXECUTABLE;
   readonly version: string;
-  /** Null because this source slice does not publish a private binary path. */
+  /**
+   * The bound executable's digest when the caller chose one by path and
+   * digest (a local install); null for the PATH and Nix-store modes. The
+   * path itself is never recorded, because it can name a private home folder.
+   */
   readonly binarySha256: Sha256Digest | null;
   /** Null because delegate/library closure identity is not yet captured. */
   readonly closureSha256: Sha256Digest | null;
@@ -652,19 +658,68 @@ function killProcess(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signa
   }
 }
 
-type RunMagick = (
+type RunMagick = ((
   args: readonly string[], input: Uint8Array | undefined, maxOutputBytes: number, timeoutMs: number,
-) => Promise<Uint8Array>;
+) => Promise<Uint8Array>) & {
+  /** Recorded as the processor's binarySha256 when the run is bound to a local install. */
+  readonly binarySha256?: Sha256Digest;
+};
 
 interface BoundMagick {
   readonly path: string;
   readonly sha256: Sha256Digest;
   readonly signal: AbortSignal | undefined;
+  /** nix-store: a root-owned read-only store entry; local: a user's own install. */
+  readonly policy?: "nix-store" | "local";
+}
+
+/** Owners a local install may have: root, or the user running this process. */
+function trustedOwner(uid: number): boolean {
+  return uid === 0 || (typeof process.getuid === "function" && uid === process.getuid());
+}
+
+/**
+ * Check a local ImageMagick install before each run: an absolute, already
+ * resolved path to a regular executable named magick, owned with its folder
+ * by root or the current user, writable by neither group nor others, and
+ * unchanged while its digest is read.
+ */
+async function authenticateLocalMagick(path: string, sha256: Sha256Digest | undefined): Promise<Sha256Digest> {
+  const invalid = () => new RasterDerivativeError("PROCESSOR_MISMATCH");
+  if (!isLocalMagickPath(path) || await realpath(path) !== path) throw invalid();
+  const folder = await stat(dirname(path));
+  if (!folder.isDirectory() || !trustedOwner(folder.uid) || (folder.mode & 0o022) !== 0) throw invalid();
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const before = await file.stat();
+    if (!before.isFile() || !trustedOwner(before.uid) || (before.mode & 0o022) !== 0 ||
+        (before.mode & 0o111) === 0 || before.size < 1 || before.size > DERIVATIVE_LIMITS.localExecutableBytes) throw invalid();
+    const bytes = await file.readFile();
+    const after = await file.stat();
+    const actual = computeSha256(bytes);
+    if (bytes.byteLength !== before.size || before.size !== after.size ||
+        before.ctimeMs !== after.ctimeMs || before.mtimeMs !== after.mtimeMs ||
+        (sha256 !== undefined && actual !== sha256)) throw invalid();
+    return actual;
+  } finally {
+    await file.close();
+  }
+}
+
+function isLocalMagickPath(path: unknown): path is string {
+  return typeof path === "string" && path.length > 0 && !path.includes("\0")
+    && Buffer.byteLength(path, "utf8") <= DERIVATIVE_LIMITS.localPathBytes
+    && isAbsolute(path) && basename(path) === MAGICK_EXECUTABLE;
 }
 
 async function authenticateBoundMagick(bound: BoundMagick): Promise<void> {
   if (bound.signal?.aborted) throw new RasterDerivativeError("PROCESS_CANCELLED");
   const invalid = () => new RasterDerivativeError("PROCESSOR_MISMATCH");
+  if (bound.policy === "local") {
+    try { await authenticateLocalMagick(bound.path, bound.sha256); } catch { throw invalid(); }
+    if (bound.signal?.aborted) throw new RasterDerivativeError("PROCESS_CANCELLED");
+    return;
+  }
   try {
     if (await realpath(bound.path) !== bound.path) throw invalid();
     const bin = dirname(bound.path);
@@ -794,7 +849,7 @@ async function probeMagick(run: RunMagick): Promise<DerivativeCapabilityStatus> 
     if (version === null) return Object.freeze({ available: false, code: "DERIVATIVE_PROCESSOR_UNAVAILABLE", reason: "The fixed ImageMagick processor identity was not recognized." });
     const formats = decodeText(await run(["-list", "format"], undefined, DERIVATIVE_LIMITS.maxProbeOutputBytes, DERIVATIVE_LIMITS.processTimeoutMs));
     if (!supportsImageMagickFormat(formats, "PNG") || !supportsImageMagickFormat(formats, "WEBP")) return Object.freeze({ available: false, code: "DERIVATIVE_PROCESSOR_UNAVAILABLE", reason: "The fixed ImageMagick processor lacks required PNG/WebP delegates." });
-    return Object.freeze({ available: true, processor: Object.freeze({ kind: "imagemagick", executable: MAGICK_EXECUTABLE, version, binarySha256: null, closureSha256: null, identityScope: "same-host-version-only" }) });
+    return Object.freeze({ available: true, processor: Object.freeze({ kind: "imagemagick", executable: MAGICK_EXECUTABLE, version, binarySha256: run.binarySha256 ?? null, closureSha256: null, identityScope: "same-host-version-only" }) });
   } catch (error) {
     if (error instanceof RasterDerivativeError && (error.code === "PROCESS_CANCELLED" || error.code === "PROCESSOR_MISMATCH")) throw error;
     return Object.freeze({ available: false, code: "DERIVATIVE_PROCESSOR_UNAVAILABLE", reason: "The fixed ImageMagick processor is unavailable." });
@@ -1216,6 +1271,9 @@ export function renderSceneWebpWithNixMagick(
   height: number,
   authority: Readonly<{ path: string; sha256: Sha256Digest }>,
   signal?: AbortSignal,
+  quality?: number,
+  sharpChroma = false,
+  filter?: RasterDerivativeFilter,
 ) {
   const { path, sha256 } = authority;
   if (!/^\/nix\/store\/[0-9a-z]{32}-imagemagick-[0-9A-Za-z.+-]+\/bin\/magick$/u.test(path)
@@ -1224,7 +1282,68 @@ export function renderSceneWebpWithNixMagick(
   }
   const bound: BoundMagick = { path, sha256, signal };
   const run: RunMagick = (args, bytes, limit, timeout) => runMagick(args, bytes, limit, timeout, bound);
-  return encodeSceneWebp(source, width, height, run);
+  return encodeSceneWebp(source, width, height, run, quality, sharpChroma, filter);
+}
+
+/** What inspectLocalMagick found at a path a user or app chose. */
+export type LocalMagickInspection =
+  | Readonly<{ available: true; authority: Readonly<{ path: string; sha256: Sha256Digest }>; processor: ImageMagickProcessorDescriptorV1 }>
+  | Readonly<{ available: false; code: "DERIVATIVE_PROCESSOR_UNAVAILABLE" | "DERIVATIVE_PROCESSOR_UNTRUSTED"; reason: string }>;
+
+/**
+ * Inspect a locally installed ImageMagick (Homebrew, MacPorts or the
+ * imagemagick.org build) at a path the user or app chose. Symlinks such as
+ * /opt/homebrew/bin/magick are resolved; the result's authority is the
+ * resolved path and its digest, ready for renderSceneWebpWithLocalMagick.
+ */
+export async function inspectLocalMagick(path: string, signal?: AbortSignal): Promise<LocalMagickInspection> {
+  const untrusted = (reason: string) => Object.freeze({ available: false as const, code: "DERIVATIVE_PROCESSOR_UNTRUSTED" as const, reason });
+  if (!isLocalMagickPath(path)) return untrusted("Choose the absolute path of an ImageMagick 7 executable named magick.");
+  let resolved: string;
+  try { resolved = await realpath(path); } catch {
+    return Object.freeze({ available: false, code: "DERIVATIVE_PROCESSOR_UNAVAILABLE", reason: "No ImageMagick executable was found at that path." });
+  }
+  let sha256: Sha256Digest;
+  try { sha256 = await authenticateLocalMagick(resolved, undefined); } catch {
+    return untrusted("The ImageMagick executable or its folder must belong to you or root and must not be writable by others.");
+  }
+  const bound: BoundMagick = { path: resolved, sha256, signal, policy: "local" };
+  const run: RunMagick = Object.assign(
+    (args: readonly string[], bytes: Uint8Array | undefined, limit: number, timeout: number) => runMagick(args, bytes, limit, timeout, bound),
+    { binarySha256: sha256 },
+  );
+  const capability = await probeMagick(run);
+  if (!capability.available) return capability;
+  return Object.freeze({ available: true, authority: Object.freeze({ path: resolved, sha256 }), processor: capability.processor });
+}
+
+/**
+ * Encode a scene PNG to WebP with a local ImageMagick install, bound by the
+ * resolved path and digest inspectLocalMagick returned. The digest is checked
+ * again before every run, and ImageMagick runs with an empty PATH. The
+ * recipe records the digest (not the path) as the processor's binarySha256,
+ * and the receipt binds the recipe by its digest.
+ */
+export function renderSceneWebpWithLocalMagick(
+  source: Uint8Array,
+  width: number,
+  height: number,
+  authority: Readonly<{ path: string; sha256: Sha256Digest }>,
+  signal?: AbortSignal,
+  quality?: number,
+  sharpChroma = false,
+  filter?: RasterDerivativeFilter,
+) {
+  const { path, sha256 } = authority;
+  if (!isLocalMagickPath(path) || typeof sha256 !== "string" || !DIGEST.test(sha256)) {
+    return Promise.reject(new RasterDerivativeError("PROCESSOR_MISMATCH"));
+  }
+  const bound: BoundMagick = { path, sha256, signal, policy: "local" };
+  const run: RunMagick = Object.assign(
+    (args: readonly string[], bytes: Uint8Array | undefined, limit: number, timeout: number) => runMagick(args, bytes, limit, timeout, bound),
+    { binarySha256: sha256 },
+  );
+  return encodeSceneWebp(source, width, height, run, quality, sharpChroma, filter);
 }
 
 async function encodeSceneWebp(
