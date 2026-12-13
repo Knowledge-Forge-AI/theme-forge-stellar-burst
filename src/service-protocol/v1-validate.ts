@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 import { computeSha256 } from "../digests.js";
 import { decodeStrictPng } from "../brand/raster-capability.js";
+import { hasIllustrationCredentialToken, isPublicIllustrationProviderToken } from "../illustration/privacy.js";
 import { canonicalJson } from "./canonical-json.js";
 
 import type {
@@ -18,7 +19,7 @@ import type {
   WorkspaceStatusParams,
 } from "./v1-types.js";
 import {
-  QUALIFICATION_ID, SUPPORTED_CLIENT_NOTIFICATION_METHODS, SUPPORTED_REQUEST_METHODS_1_2,
+  QUALIFICATION_ID, SUPPORTED_CLIENT_NOTIFICATION_METHODS, SUPPORTED_REQUEST_METHODS_1_3,
   type SupportedClientNotificationMethod, type SupportedRequestMethod,
 } from "./v1-registry.js";
 
@@ -46,6 +47,18 @@ const PLAN_METHODS: readonly StudioPlanMethod[] = [
   "brand.consumer.sync.plan", "brand.export.plan",
 ];
 const VISUAL_EVIDENCE_DIGEST_BASIS = "tfsb.studio-visual-evidence-v1";
+const ILLUSTRATION_HANDLE = /^[A-Za-z0-9_-]{43}$/u;
+// Keep the service projection on the raster owner’s public-ID grammar. The
+// older protocol id() grammar is intentionally unchanged for all other
+// methods; illustration IDs additionally allow the owner’s single '.', '_',
+// and '-' separators and use the shared credential-token predicate.
+const ILLUSTRATION_PUBLIC_ID = /^[a-z][a-z0-9]*(?:[-._][a-z0-9]+)*$/u;
+const ILLUSTRATION_MAX_PREVIEW_BYTES = 4_194_304;
+const ILLUSTRATION_MAX_BASE64_BYTES = 5_592_408;
+const ILLUSTRATION_MAX_IMAGE_BYTES = 32 * 1_048_576;
+const ILLUSTRATION_MAX_IMAGE_DIMENSION = 16_384;
+const ILLUSTRATION_MAX_IMAGE_PIXELS = 16_777_216;
+const BASE64_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=";
 
 function object(value: unknown, message: string): PlainObject {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ValidationError("INVALID_PARAMS", message);
@@ -338,6 +351,21 @@ export function validateParams(method: SupportedRequestMethod | SupportedClientN
   if (method === "initialize") return initialize(raw);
   if (method === "initialized" || method === "shutdown") return session(raw);
   if (method === "exit") { const value = object(raw, "exit parameters must be an object."); exact(value, []); return {}; }
+  if (method === "illustration.open") {
+    const value = object(raw, "illustration.open parameters must be an object.");
+    exact(value, ["sessionNonce", "directory", "purpose"]);
+    const directory = string(value.directory, "directory", 16_384);
+    if (!isAbsolute(directory) || Buffer.byteLength(directory, "utf8") > 16_384) throw new ValidationError("INVALID_PARAMS", "illustration.open directory is invalid.");
+    if (value.purpose !== "illustration-carrier") throw new ValidationError("INVALID_PARAMS", "illustration.open purpose is invalid.");
+    return { sessionNonce: string(value.sessionNonce, "sessionNonce", 128), directory, purpose: "illustration-carrier" };
+  }
+  if (method === "illustration.preview.get") {
+    const value = object(raw, "illustration.preview.get parameters must be an object.");
+    exact(value, ["sessionNonce", "derivativeHandle"]);
+    const derivativeHandle = string(value.derivativeHandle, "derivativeHandle", 43);
+    if (!ILLUSTRATION_HANDLE.test(derivativeHandle)) throw new ValidationError("INVALID_PARAMS", "derivativeHandle is invalid.");
+    return { sessionNonce: string(value.sessionNonce, "sessionNonce", 128), derivativeHandle };
+  }
   if (method === "workspace.open") return openParams(raw, "workspace") as WorkspaceOpenParams;
   if (method === "project.open") return openParams(raw, "project") as ProjectOpenParams;
   if (method === "source.open") return openParams(raw, "source") as SourceOpenParamsV1_1;
@@ -466,7 +494,7 @@ export function validateInboundMessage(raw: unknown): StudioInboundMessage {
   exact(value, isRequest ? ["jsonrpc", "id", "method", "params"] : ["jsonrpc", "method", "params"]);
   if (isRequest) {
     const idValue = validateJsonRpcId(value.id);
-    if (!(SUPPORTED_REQUEST_METHODS_1_2 as readonly string[]).includes(value.method)) throw new ValidationError("INVALID_REQUEST", "The request method is not in the supported validator inventory.");
+    if (!(SUPPORTED_REQUEST_METHODS_1_3 as readonly string[]).includes(value.method)) throw new ValidationError("INVALID_REQUEST", "The request method is not in the supported validator inventory.");
     const method = value.method as SupportedRequestMethod;
     return { jsonrpc: "2.0", id: idValue, method, params: validateParams(method, value.params) } as StudioInboundMessage;
   }
@@ -767,6 +795,94 @@ export function validateVisualEvidenceResult(raw: unknown): void {
   if (Buffer.byteLength(JSON.stringify(value), "utf8") > 12_582_912) throw new ValidationError("INVALID_PARAMS", "visual evidence result is oversized.");
 }
 
+function illustrationHandle(value: unknown, name: string): void {
+  const parsed = string(value, name, 43);
+  if (!ILLUSTRATION_HANDLE.test(parsed)) throw new ValidationError("INVALID_PARAMS", `${name} is invalid.`);
+}
+
+function illustrationPublicId(value: unknown, name: string): void {
+  const parsed = string(value, name, 128);
+  if (
+    parsed !== parsed.normalize("NFC") || /[\ud800-\udfff]/u.test(parsed) ||
+    /[\u0000-\u001f\u007f]/u.test(parsed) || !ILLUSTRATION_PUBLIC_ID.test(parsed) ||
+    hasIllustrationCredentialToken(parsed)
+  ) throw new ValidationError("INVALID_PARAMS", `${name} is invalid.`);
+}
+
+function positiveInteger(value: unknown, name: string, maximum: number): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 1 || (value as number) > maximum) throw new ValidationError("INVALID_PARAMS", `${name} must be a bounded positive integer.`);
+  return value as number;
+}
+
+function illustrationDimensionValues(widthValue: unknown, heightValue: unknown, name: string, maximumDimension: number, maximumPixels: number): void {
+  const width = positiveInteger(widthValue, `${name}.width`, maximumDimension);
+  const height = positiveInteger(heightValue, `${name}.height`, maximumDimension);
+  if (width * height > maximumPixels) throw new ValidationError("INVALID_PARAMS", `${name} dimensions are invalid.`);
+}
+
+function illustrationDimensions(raw: unknown, name: string): void {
+  const value = object(raw, `${name} dimensions are invalid.`);
+  exact(value, ["width", "height"]);
+  illustrationDimensionValues(value.width, value.height, name, ILLUSTRATION_MAX_IMAGE_DIMENSION, ILLUSTRATION_MAX_IMAGE_PIXELS);
+}
+
+function illustrationSourceAlpha(value: unknown, name: string): void {
+  if (value !== "opaque" && value !== "straight" && value !== "premultiplied" && value !== "unknown") throw new ValidationError("INVALID_PARAMS", `${name} alpha is invalid.`);
+}
+
+function illustrationDerivativeAlpha(value: unknown, name: string): void {
+  if (value !== "opaque" && value !== "has-alpha" && value !== "unknown") throw new ValidationError("INVALID_PARAMS", `${name} alpha is invalid.`);
+}
+
+function illustrationVerification(value: unknown, mime: unknown, name: string): void {
+  if (mime === "image/png" && value !== "png-pixels-decoded" || mime === "image/webp" && value !== "webp-header-only") throw new ValidationError("INVALID_PARAMS", `${name} verification is invalid.`);
+}
+
+function illustrationProviderModel(value: unknown, name: string): void {
+  if (value !== null && (typeof value !== "string" || !isPublicIllustrationProviderToken(value))) throw new ValidationError("INVALID_PARAMS", `${name} is invalid.`);
+}
+
+function validateIllustrationSnapshot(raw: unknown): void {
+  const value = object(raw, "illustration.open result must be an object.");
+  exact(value, ["schema", "version", "illustrationHandle", "manifestDigest", "recordDigest", "illustrationId", "revision", "operation", "provider", "model", "source", "lineage", "derivatives", "capabilities", "state"]);
+  if (value.schema !== "tfsb.illustration-service-snapshot" || value.version !== 1 || value.state !== "ready") throw new ValidationError("INVALID_PARAMS", "illustration snapshot identity is invalid.");
+  illustrationHandle(value.illustrationHandle, "illustrationHandle"); resultDigest(value.manifestDigest, "manifestDigest"); resultDigest(value.recordDigest, "recordDigest");
+  illustrationPublicId(value.illustrationId, "illustrationId"); positiveInteger(value.revision, "revision", 1_000_000);
+  if (value.operation !== "import" && value.operation !== "generate" && value.operation !== "edit") throw new ValidationError("INVALID_PARAMS", "illustration operation is invalid.");
+  illustrationProviderModel(value.provider, "provider");
+  illustrationProviderModel(value.model, "model");
+  const source = object(value.source, "illustration source is invalid."); exact(source, ["sha256", "mime", "byteLength", "dimensions", "alpha"]); resultDigest(source.sha256, "source.sha256");
+  if (source.mime !== "image/png" && source.mime !== "image/webp") throw new ValidationError("INVALID_PARAMS", "illustration source mime is invalid.");
+  positiveInteger(source.byteLength, "source.byteLength", ILLUSTRATION_MAX_IMAGE_BYTES); illustrationDimensions(source.dimensions, "source.dimensions"); illustrationSourceAlpha(source.alpha, "source");
+  const lineage = object(value.lineage, "illustration lineage is invalid."); exact(lineage, ["parentDigest"]); if (lineage.parentDigest !== null) resultDigest(lineage.parentDigest, "lineage.parentDigest");
+  const derivatives = array(value.derivatives, "illustration.derivatives", 4); const handles = new Set<string>(); const ids = new Set<string>();
+  for (const [index, rawDerivative] of derivatives.entries()) {
+    const derivative = object(rawDerivative, `illustration.derivatives[${index}] is invalid.`);
+    exact(derivative, ["derivativeHandle", "id", "recipeDigest", "sha256", "byteLength", "mime", "width", "height", "alpha", "verification"]);
+    illustrationHandle(derivative.derivativeHandle, `illustration.derivatives[${index}].derivativeHandle`); illustrationPublicId(derivative.id, `illustration.derivatives[${index}].id`);
+    if (handles.has(derivative.derivativeHandle as string) || ids.has(derivative.id as string)) throw new ValidationError("INVALID_PARAMS", "illustration derivatives must be unique.");
+    handles.add(derivative.derivativeHandle as string); ids.add(derivative.id as string); resultDigest(derivative.recipeDigest, `illustration.derivatives[${index}].recipeDigest`); resultDigest(derivative.sha256, `illustration.derivatives[${index}].sha256`);
+    positiveInteger(derivative.byteLength, `illustration.derivatives[${index}].byteLength`, ILLUSTRATION_MAX_IMAGE_BYTES); if (derivative.mime !== "image/png" && derivative.mime !== "image/webp") throw new ValidationError("INVALID_PARAMS", "illustration derivative mime is invalid.");
+    illustrationDimensionValues(derivative.width, derivative.height, `illustration.derivatives[${index}]`, ILLUSTRATION_MAX_IMAGE_DIMENSION, ILLUSTRATION_MAX_IMAGE_PIXELS); illustrationDerivativeAlpha(derivative.alpha, `illustration.derivatives[${index}]`); illustrationVerification(derivative.verification, derivative.mime, `illustration.derivatives[${index}]`);
+  }
+  const capabilities = object(value.capabilities, "illustration capabilities are invalid."); exact(capabilities, ["snapshot", "preview", "authoring", "export", "install"]);
+  if (capabilities.snapshot !== true || capabilities.preview !== true || capabilities.authoring !== false || capabilities.export !== false || capabilities.install !== false) throw new ValidationError("INVALID_PARAMS", "illustration capabilities are invalid.");
+  boundedJson(value);
+}
+
+function validateIllustrationPreview(raw: unknown): void {
+  const value = object(raw, "illustration.preview.get result must be an object.");
+  exact(value, ["schema", "version", "derivativeHandle", "mime", "bytesBase64", "byteLength", "sha256", "width", "height", "alpha", "verification"]);
+  if (value.schema !== "tfsb.illustration-service-preview" || value.version !== 1) throw new ValidationError("INVALID_PARAMS", "illustration preview identity is invalid.");
+  illustrationHandle(value.derivativeHandle, "derivativeHandle"); if (value.mime !== "image/png" && value.mime !== "image/webp") throw new ValidationError("INVALID_PARAMS", "illustration preview mime is invalid.");
+  const encoded = string(value.bytesBase64, "bytesBase64", ILLUSTRATION_MAX_BASE64_BYTES);
+  if (encoded.length % 4 !== 0) throw new ValidationError("INVALID_PARAMS", "illustration preview encoding is invalid.");
+  for (const character of encoded) if (!BASE64_CHARACTERS.includes(character)) throw new ValidationError("INVALID_PARAMS", "illustration preview encoding is invalid.");
+  const bytes = Buffer.from(encoded, "base64"); const byteLength = positiveInteger(value.byteLength, "byteLength", ILLUSTRATION_MAX_PREVIEW_BYTES);
+  if (bytes.toString("base64") !== encoded || bytes.byteLength !== byteLength) throw new ValidationError("INVALID_PARAMS", "illustration preview bytes are invalid.");
+  resultDigest(value.sha256, "sha256"); if (computeSha256(bytes) !== value.sha256) throw new ValidationError("INVALID_PARAMS", "illustration preview digest is invalid."); illustrationDimensionValues(value.width, value.height, "illustration preview", 1_024, 1_048_576); illustrationDerivativeAlpha(value.alpha, "illustration preview"); illustrationVerification(value.verification, value.mime, "illustration preview"); boundedJson(value);
+}
+
 export function validateResult(method: SupportedRequestMethod, raw: unknown): void {
   if (method === "shutdown") { if (raw !== null) throw new ValidationError("INVALID_PARAMS", "shutdown result must be null."); return; }
   if (method === "plan.apply") {
@@ -780,29 +896,37 @@ export function validateResult(method: SupportedRequestMethod, raw: unknown): vo
   const value = object(raw, `${method} result must be an object.`);
   if (method === "initialize") {
     exact(value, ["protocol", "selectedVersion", "server", "sessionNonce", "capabilities"]);
-    if (value.protocol !== "tfsb.studio" || value.selectedVersion !== "1.0" && value.selectedVersion !== "1.1" && value.selectedVersion !== "1.2") throw new ValidationError("INVALID_PARAMS", "initialize result negotiation is invalid.");
+    if (value.protocol !== "tfsb.studio" || value.selectedVersion !== "1.0" && value.selectedVersion !== "1.1" && value.selectedVersion !== "1.2" && value.selectedVersion !== "1.3") throw new ValidationError("INVALID_PARAMS", "initialize result negotiation is invalid.");
     const server = object(value.server, "initialize server result is invalid."); exact(server, ["name", "version"]); if (server.name !== "tfsb-studio-service") throw new ValidationError("INVALID_PARAMS", "initialize server name is invalid."); string(server.version, "server.version", 64);
     const nonce = string(value.sessionNonce, "sessionNonce", 43); if (!TOKEN.test(nonce)) throw new ValidationError("INVALID_PARAMS", "sessionNonce is invalid.");
-    const capabilities = object(value.capabilities, "initialize capabilities are invalid."); exact(capabilities, value.selectedVersion === "1.0" ? ["methods", "limits"] : ["methods", "limits", "brand"]);
+    const capabilities = object(value.capabilities, "initialize capabilities are invalid."); exact(capabilities, value.selectedVersion === "1.0" ? ["methods", "limits"] : value.selectedVersion === "1.3" ? ["methods", "limits", "brand", "illustration"] : ["methods", "limits", "brand"]);
     const methods = object(capabilities.methods, "initialize methods are invalid."); exact(methods, ["workspaceOpen", "projectOpen", "sourceOpen", "workspaceStatus", "projectList", "assetList", "assetGet", "assetValidate", "assetDiff", "sourceAnalyze", "previewStatus", "progress", "cancellation", "mutationPlans", "planApply"]);
     for (const key of Object.keys(methods)) if (methods[key] !== true) throw new ValidationError("INVALID_PARAMS", `initialize methods.${key} must be true.`);
     const limits = object(capabilities.limits, "initialize limits are invalid."); exact(limits, ["maxFrameBytes", "maxConcurrentReads", "maxQueuedReads", "assetPageSizeMin", "assetPageSizeDefault", "assetPageSizeMax", "sourceDetailPageSizeMin", "sourceDetailPageSizeDefault", "sourceDetailPageSizeMax", "maxActivePlans", "maxRetainedPlanBytes", "maxRetainedNativeSnapshotPlans", "planTtlMs", "maxConcurrentApplies"]);
     const expected = { maxFrameBytes: 16_777_216, maxConcurrentReads: 4, maxQueuedReads: 4, assetPageSizeMin: 1, assetPageSizeDefault: 64, assetPageSizeMax: 128, sourceDetailPageSizeMin: 1, sourceDetailPageSizeDefault: 64, sourceDetailPageSizeMax: 128, maxActivePlans: 4, maxRetainedPlanBytes: 201_326_592, maxRetainedNativeSnapshotPlans: 1, planTtlMs: 600_000, maxConcurrentApplies: 1 } as const;
     for (const [key, expectedValue] of Object.entries(expected)) if (limits[key] !== expectedValue) throw new ValidationError("INVALID_PARAMS", `initialize limits.${key} is invalid.`);
     if (value.selectedVersion !== "1.0") {
-      const brand = object(capabilities.brand, "initialize brand capability is invalid."); exact(brand, value.selectedVersion === "1.2" ? ["schemaVersion", "methods", "sourcePurposes", "raster", "limits", "visualEvidence"] : ["schemaVersion", "methods", "sourcePurposes", "raster", "limits"]); if (brand.schemaVersion !== 1) throw new ValidationError("INVALID_PARAMS", "brand schemaVersion is invalid.");
-      const brandMethods = object(brand.methods, "brand methods are invalid."); exact(brandMethods, value.selectedVersion === "1.2" ? ["status", "familyList", "tokenList", "recipeGraph", "qaProfileGet", "qaResultGet", "diff", "consumerProfileList", "consumerLockStatus", "exportCapability", "exportStatus", "derivePlan", "qaBaselinePlan", "consumerInstallPlan", "consumerSyncPlan", "exportPlan", "qaProfileList", "visualEvidenceGet"] : ["status", "familyList", "tokenList", "recipeGraph", "qaProfileGet", "qaResultGet", "diff", "consumerProfileList", "consumerLockStatus", "exportCapability", "exportStatus", "derivePlan", "qaBaselinePlan", "consumerInstallPlan", "consumerSyncPlan", "exportPlan"]);
+      const brand = object(capabilities.brand, "initialize brand capability is invalid."); exact(brand, value.selectedVersion === "1.2" || value.selectedVersion === "1.3" ? ["schemaVersion", "methods", "sourcePurposes", "raster", "limits", "visualEvidence"] : ["schemaVersion", "methods", "sourcePurposes", "raster", "limits"]); if (brand.schemaVersion !== 1) throw new ValidationError("INVALID_PARAMS", "brand schemaVersion is invalid.");
+      const brandMethods = object(brand.methods, "brand methods are invalid."); exact(brandMethods, value.selectedVersion === "1.2" || value.selectedVersion === "1.3" ? ["status", "familyList", "tokenList", "recipeGraph", "qaProfileGet", "qaResultGet", "diff", "consumerProfileList", "consumerLockStatus", "exportCapability", "exportStatus", "derivePlan", "qaBaselinePlan", "consumerInstallPlan", "consumerSyncPlan", "exportPlan", "qaProfileList", "visualEvidenceGet"] : ["status", "familyList", "tokenList", "recipeGraph", "qaProfileGet", "qaResultGet", "diff", "consumerProfileList", "consumerLockStatus", "exportCapability", "exportStatus", "derivePlan", "qaBaselinePlan", "consumerInstallPlan", "consumerSyncPlan", "exportPlan"]);
       for (const [key, enabled] of Object.entries(brandMethods)) if (typeof enabled !== "boolean" || key !== "qaBaselinePlan" && key !== "exportPlan" && key !== "visualEvidenceGet" && enabled !== true || key === "qaProfileList" && enabled !== true) throw new ValidationError("INVALID_PARAMS", `brand.methods.${key} is invalid.`);
       const purposes = object(brand.sourcePurposes, "brand source purposes are invalid."); exact(purposes, ["brandBundle", "npmInstalledPackage"]); if (purposes.brandBundle !== true || purposes.npmInstalledPackage !== true) throw new ValidationError("INVALID_PARAMS", "brand source purposes are invalid.");
       const raster = object(brand.raster, "brand raster capability is invalid."); if (raster.available === false) exact(raster, ["available"]); else { exact(raster, ["available", "adapterId", "rendererVersion", "qualificationId", "platformClaim"]); if (raster.available !== true || raster.adapterId !== "resvg-png-v1" || raster.platformClaim !== "darwin-arm64") throw new ValidationError("INVALID_PARAMS", "brand raster descriptor is invalid."); }
       const brandLimits = object(brand.limits, "brand limits are invalid."); exact(brandLimits, ["pageSizeMin", "pageSizeDefault", "pageSizeMax", "maxSourcePackages", "maxSelectedProfiles", "maxQaResultBytes", "maxDiffResultBytes", "maxExportOutputs"]);
       const expectedBrandLimits = { pageSizeMin: 1, pageSizeDefault: 64, pageSizeMax: 128, maxSourcePackages: 8, maxSelectedProfiles: 8, maxQaResultBytes: 16_777_216, maxDiffResultBytes: 16_777_216, maxExportOutputs: 128 };
       for (const [key, expectedValue] of Object.entries(expectedBrandLimits)) if (brandLimits[key] !== expectedValue) throw new ValidationError("INVALID_PARAMS", `brand.limits.${key} is invalid.`);
-      if (value.selectedVersion === "1.2") {
+      if (value.selectedVersion === "1.2" || value.selectedVersion === "1.3") {
         const visual = object(brand.visualEvidence, "visual evidence capability is invalid.");
         if (visual.available === false) exact(visual, ["available"]);
         else { exact(visual, ["available", "mediaTypes", "encoding", "maxDimension", "maxPixels", "maxArtifactBytes", "maxAggregateArtifactBytes", "maxResultBytes", "maxArtifacts"]); if (visual.available !== true || JSON.stringify(visual.mediaTypes) !== '["image/png"]' || visual.encoding !== "base64" || visual.maxDimension !== 1_024 || visual.maxPixels !== 1_048_576 || visual.maxArtifactBytes !== 6_291_456 || visual.maxAggregateArtifactBytes !== 8_388_608 || visual.maxResultBytes !== 12_582_912 || visual.maxArtifacts !== 2) throw new ValidationError("INVALID_PARAMS", "visual evidence capability bounds are invalid."); }
         if (brandMethods.visualEvidenceGet !== visual.available) throw new ValidationError("INVALID_PARAMS", "visual evidence method/capability state is inconsistent.");
+      }
+      if (value.selectedVersion === "1.3") {
+        const illustration = object(capabilities.illustration, "illustration capability is invalid.");
+        exact(illustration, ["schemaVersion", "methods", "limits", "state"]);
+        if (illustration.schemaVersion !== 1 || illustration.state !== "read-only") throw new ValidationError("INVALID_PARAMS", "illustration capability identity is invalid.");
+        const methods = object(illustration.methods, "illustration methods are invalid."); exact(methods, ["open", "previewGet"]); if (methods.open !== true || methods.previewGet !== true) throw new ValidationError("INVALID_PARAMS", "illustration methods are invalid.");
+        const limits = object(illustration.limits, "illustration limits are invalid."); exact(limits, ["maxPreviewBytes", "maxDimension", "maxPixels", "maxDerivativeHandles"]);
+        if (limits.maxPreviewBytes !== ILLUSTRATION_MAX_PREVIEW_BYTES || limits.maxDimension !== 1_024 || limits.maxPixels !== 1_048_576 || limits.maxDerivativeHandles !== 4) throw new ValidationError("INVALID_PARAMS", "illustration limits are invalid.");
       }
     }
     boundedJson(value); return;
@@ -860,5 +984,7 @@ export function validateResult(method: SupportedRequestMethod, raw: unknown): vo
   if (method === "brand.consumer.lock.status") { exact(value, ["status", "exitCode", "packages", "mappings", "localProfiles"], ["lockDigest", "consumerProjectDigest"]); if (!["ok", "source-unavailable", "stale", "drift", "collision", "invalid"].includes(String(value.status)) || ![0, 1, 2].includes(value.exitCode as number)) throw new ValidationError("INVALID_PARAMS", "brand.consumer.lock.status is invalid."); if (value.lockDigest !== undefined) resultDigest(value.lockDigest, "lockDigest"); if (value.consumerProjectDigest !== undefined) resultDigest(value.consumerProjectDigest, "consumerProjectDigest"); for (const [index, rawPackage] of array(value.packages, "packages", 8).entries()) { const pkg = object(rawPackage, `packages[${index}]`); exact(pkg, ["packageId", "brandVersion", "sourceKind", "profiles"]); string(pkg.packageId, `packages[${index}].packageId`, 256); string(pkg.brandVersion, `packages[${index}].brandVersion`, 128); if (pkg.sourceKind !== "local-bundle" && pkg.sourceKind !== "npm-installed") throw new ValidationError("INVALID_PARAMS", `packages[${index}].sourceKind is invalid.`); boundedJson(pkg.profiles); } for (const [index, rawMapping] of array(value.mappings, "mappings", 2_048).entries()) { const mapping = object(rawMapping, `mappings[${index}]`); exact(mapping, ["packageId", "kind", "sourceId", "destination", "expectedDigest", "current"]); string(mapping.packageId, `mappings[${index}].packageId`, 256); if (mapping.kind !== "asset" && mapping.kind !== "companion") throw new ValidationError("INVALID_PARAMS", `mappings[${index}].kind is invalid.`); string(mapping.sourceId, `mappings[${index}].sourceId`, 256); relative(mapping.destination, `mappings[${index}].destination`, 4_096); resultDigest(mapping.expectedDigest, `mappings[${index}].expectedDigest`); if (!["exact", "missing", "different", "unsafe"].includes(String(mapping.current))) throw new ValidationError("INVALID_PARAMS", `mappings[${index}].current is invalid.`); } uniqueStrings(value.localProfiles, "localProfiles", 32, string); return; }
   if (method === "brand.export.capability") { if (value.available === false) exact(value, ["available"]); else exact(value, ["available", "adapterId", "rendererPackage", "rendererVersion", "rendererBuildDigest", "nodeMajor", "platformClaim", "qualificationId"]); boundedJson(value); return; }
   if (method === "brand.visual.evidence.get") { validateVisualEvidenceResult(value); return; }
+  if (method === "illustration.open") { validateIllustrationSnapshot(value); return; }
+  if (method === "illustration.preview.get") { validateIllustrationPreview(value); return; }
   throw new ValidationError("INVALID_PARAMS", "No result validator exists for this method.");
 }

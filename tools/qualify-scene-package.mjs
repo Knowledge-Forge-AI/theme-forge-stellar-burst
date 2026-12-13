@@ -121,6 +121,10 @@ assert.deepEqual(pkg.exports, {
     "types": "./dist/scene/index.d.ts",
     "import": "./dist/scene/index.js",
   },
+  "./illustration/derivative": {
+    "types": "./dist/illustration/derivative.d.ts",
+    "import": "./dist/illustration/derivative.js",
+  },
 });
 for (const key of ["preinstall", "install", "postinstall", "prepare"]) assert.equal(pkg.scripts?.[key], undefined);
 for (const path of members.filter((path) => /\.(?:js|json|md|ts)$/.test(path))) {

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { deflateSync, inflateSync } from "node:zlib";
-import { access, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -26,6 +26,8 @@ import {
   renderSceneWebpArea,
   renderSceneWebpLocality,
   renderSceneWebpWithNixMagick,
+  renderSceneWebpWithLocalMagick,
+  inspectLocalMagick,
   verifyRasterDerivativeOutput,
   supportsImageMagickFormat,
   validateRasterDerivativeRecipe,
@@ -844,4 +846,103 @@ describe("locality WebP recipe", () => {
     await expect(renderCarrierDerivative(tinyPng(), recipe)).rejects.toMatchObject({ code: "SOURCE_CHECKSUM_MISMATCH" });
     await expect(renderSceneWebpLocality(tinyPng())).rejects.toMatchObject({ code: "SOURCE_INVALID" });
   });
+});
+
+/** The first ImageMagick on PATH, resolved, or undefined. */
+async function systemMagick(): Promise<string | undefined> {
+  for (const folder of (process.env.PATH ?? "").split(delimiter)) {
+    if (folder === "") continue;
+    try {
+      const candidate = join(folder, "magick");
+      await access(candidate);
+      return await realpath(candidate);
+    } catch { /* keep looking */ }
+  }
+  return undefined;
+}
+
+/** A user-owned copy of the system magick, laid out like a Homebrew install. */
+async function localInstall(): Promise<{ root: string; bin: string; link: string } | undefined> {
+  const source = await systemMagick();
+  if (source === undefined) return undefined;
+  const root = await realpath(await mkdtemp(join(tmpdir(), "tfsb-local-magick-")));
+  const cellar = join(root, "Cellar", "imagemagick", "7", "bin");
+  await mkdir(cellar, { recursive: true });
+  await chmod(cellar, 0o755);
+  const bin = join(cellar, "magick");
+  await copyFile(source, bin);
+  await chmod(bin, 0o755);
+  const links = join(root, "bin");
+  await mkdir(links);
+  const link = join(links, "magick");
+  await symlink(bin, link);
+  return { root, bin, link };
+}
+
+describe("local ImageMagick install", () => {
+  it("refuses paths that are not an absolute magick executable, and malformed digests", async () => {
+    const source = tinyPng();
+    const sha256 = computeSha256(source);
+    for (const path of ["magick", "relative/bin/magick", "/opt/homebrew/bin/convert", "/opt/homebrew/bin/magick\0"]) {
+      await expect(renderSceneWebpWithLocalMagick(source, 4, 4, { path, sha256 }))
+        .rejects.toMatchObject({ code: "PROCESSOR_MISMATCH" });
+      await expect(inspectLocalMagick(path)).resolves.toMatchObject({ available: false, code: "DERIVATIVE_PROCESSOR_UNTRUSTED" });
+    }
+    await expect(renderSceneWebpWithLocalMagick(source, 4, 4, { path: "/opt/homebrew/bin/magick", sha256: "sha256:00" as never }))
+      .rejects.toMatchObject({ code: "PROCESSOR_MISMATCH" });
+    await expect(inspectLocalMagick("/nonexistent-tfsb/bin/magick"))
+      .resolves.toMatchObject({ available: false, code: "DERIVATIVE_PROCESSOR_UNAVAILABLE" });
+  });
+
+  it("resolves a linked install, records its digest, and encodes like the same binary from the Nix store", async ({ skip }) => {
+    const install = await localInstall();
+    if (install === undefined) { skip("No ImageMagick on PATH."); return; }
+    try {
+      const inspected = await inspectLocalMagick(install.link);
+      if (!inspected.available) { skip(`ImageMagick unusable here: ${inspected.reason}`); return; }
+      const digest = computeSha256(new Uint8Array(await readFile(install.bin)));
+      expect(inspected.authority).toEqual({ path: install.bin, sha256: digest });
+      expect(inspected.processor.binarySha256).toBe(digest);
+      const source = tinyPng();
+      const local = await renderSceneWebpWithLocalMagick(source, 4, 4, inspected.authority);
+      expect(local.recipe.processor.binarySha256).toBe(digest);
+      expect(local.receipt.recipeDigest).toBe(local.recipe.recipeDigest);
+      expect(JSON.stringify([local.recipe, local.receipt])).not.toContain(install.root);
+      expect(local.output.mime).toBe("image/webp");
+      const system = await systemMagick();
+      if (system !== undefined && system.startsWith("/nix/store/")) {
+        const nix = await renderSceneWebpWithNixMagick(source, 4, 4, { path: system, sha256: digest });
+        expect(nix.output.sha256).toBe(local.output.sha256);
+        expect(nix.recipe.processor.binarySha256).toBeNull();
+      }
+    } finally {
+      await rm(install.root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("refuses an install others can write, and a binary that changed after inspection", async ({ skip }) => {
+    const install = await localInstall();
+    if (install === undefined) { skip("No ImageMagick on PATH."); return; }
+    try {
+      const inspected = await inspectLocalMagick(install.bin);
+      if (!inspected.available) { skip(`ImageMagick unusable here: ${inspected.reason}`); return; }
+      const source = tinyPng();
+      await chmod(install.bin, 0o775);
+      await expect(inspectLocalMagick(install.bin)).resolves.toMatchObject({ available: false, code: "DERIVATIVE_PROCESSOR_UNTRUSTED" });
+      await expect(renderSceneWebpWithLocalMagick(source, 4, 4, inspected.authority)).rejects.toMatchObject({ code: "PROCESSOR_MISMATCH" });
+      await chmod(install.bin, 0o755);
+      await chmod(join(install.bin, ".."), 0o777);
+      await expect(renderSceneWebpWithLocalMagick(source, 4, 4, inspected.authority)).rejects.toMatchObject({ code: "PROCESSOR_MISMATCH" });
+      await chmod(join(install.bin, ".."), 0o755);
+      await writeFile(install.bin, Buffer.concat([await readFile(install.bin), Buffer.from([0])]));
+      await chmod(install.bin, 0o755);
+      await expect(renderSceneWebpWithLocalMagick(source, 4, 4, inspected.authority)).rejects.toMatchObject({ code: "PROCESSOR_MISMATCH" });
+      await expect(renderSceneWebpWithLocalMagick(source, 4, 4, { ...inspected.authority, path: install.link }))
+        .rejects.toMatchObject({ code: "PROCESSOR_MISMATCH" });
+      await expect(renderSceneWebpWithLocalMagick(source, 4, 4, inspected.authority, AbortSignal.abort()))
+        .rejects.toMatchObject({ code: "PROCESS_CANCELLED" });
+    } finally {
+      await rm(install.root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

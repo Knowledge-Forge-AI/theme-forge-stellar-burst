@@ -175,6 +175,10 @@ describe("TFSB34 combined v0.3 qualification", () => {
         types: "./dist/design-evidence/index.d.ts",
         import: "./dist/design-evidence/index.js",
       },
+      "./illustration/derivative": {
+        types: "./dist/illustration/derivative.d.ts",
+        import: "./dist/illustration/derivative.js",
+      },
     });
     expect(pkg.bin).toEqual({
       tfsb: "./dist/cli.js",

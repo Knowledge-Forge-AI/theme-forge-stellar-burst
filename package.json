@@ -44,6 +44,10 @@
     "./scene/v1": {
       "types": "./dist/scene/index.d.ts",
       "import": "./dist/scene/index.js"
+    },
+    "./illustration/derivative": {
+      "types": "./dist/illustration/derivative.d.ts",
+      "import": "./dist/illustration/derivative.js"
     }
   },
   "bin": {
