@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-14
+
+### Illustration authoring
+
+- Add the SVG-first illustration workflow to `tfsb scene`: `trace-png` and
+  `trace-webp` trace a raster reference into an editable SVG scene,
+  `revise` edits path revisions and appends named groups, and `rasterize`
+  and `export-webp` render the reviewed SVG. Managed illustration carriers
+  record and verify the SVG, recipe and WebP digests when read back.
+- Native tracing works at the reference's own resolution within a 16 MB
+  SVG budget, with directional sampling, finer stroke and seam handling,
+  and opt-in `--native-detail`, `--preserve-alpha`, `--fine-alpha`,
+  source color fitting and faint-edge recovery.
+- Split disconnected and horizontal illustration contours, suggest
+  eligible orthogonal cuts, keep editable contour pairs in the reviewed
+  SVG, and expose the contour operations through `./scene/v1`.
+- Compile vector scenes with named palette overrides.
+
+### WebP export
+
+- `export-webp` writes a receipt binding the source SVG, renderer, PNG,
+  recipe and WebP bytes. Named full and responsive recipes, `--output-width`
+  with Lanczos, Catrom, Mitchell or Box resizing, exact-area,
+  locality-preserving responsive and RGB6 exports are available, and
+  translucent edges are checked for lossless color.
+- Encode WebP with a user-installed ImageMagick `magick`.
+- Rasterizing and exporting need the private raster companion
+  `@knowledge-forge-ai/tfsb-raster-resvg@0.0.0-tfsb47f`, which is attached
+  to the GitHub Release rather than published to npm.
+
+### Studio protocol
+
+- Add Studio protocol 1.3 with read-only `illustration.open` and
+  `illustration.preview.get`, and read its sources through one no-follow
+  handle.
+
+### Fixes and project
+
+- `tfsb scene --help` exits successfully.
+- Pin LF line endings for the raster companion's package files.
+- Add the Stellar Burst project website and remove references to the
+  retired Terminal Nova repositories.
+- Add the RS9 release configuration (`.rs9/`: GitHub Release plus npm, with
+  the `npm-package-archive.v1alpha1` evidence profile) and
+  `tools/release-assets.mjs`, which assembles the release from a clean tag
+  checkout and the promotion's CI evidence, including the raster
+  companion archive.
+
 ## [0.7.0]
 
 - Assign version 0.7.0 for the coordinated Theme Forge release.

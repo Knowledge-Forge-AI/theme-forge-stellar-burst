@@ -55,7 +55,7 @@ assert builtins.hasAttr stdenv.hostPlatform.system targets;
 assert !stdenv.hostPlatform.isLinux || stdenv.hostPlatform.libc == "glibc";
 buildNpmPackage {
   pname = "theme-forge-stellar-burst";
-  version = "0.7.0";
+  version = "0.8.0";
 
   src = filteredSrc;
 
