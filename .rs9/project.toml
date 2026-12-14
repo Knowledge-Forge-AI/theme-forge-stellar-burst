@@ -1,0 +1,32 @@
+schema = "rs9.project.v1alpha1"
+
+[project]
+id = "theme-forge-stellar-burst"
+name = "Theme Forge Stellar Burst"
+repository = "Knowledge-Forge-AI/theme-forge-stellar-burst"
+family = "theme-forge"
+summary = "Deterministic brand asset and illustration compiler"
+
+[license]
+expression = "AGPL-3.0-or-later"
+source = "tagged-repository"
+files = ["LICENSE", "NOTICE", "COMMERCIAL-LICENSE.md"]
+
+[runtime]
+kind = "node"
+constraint = ">=22"
+
+[[commands]]
+name = "tfsb"
+interface = "cli"
+
+[[commands]]
+name = "tfsb-studio-service"
+interface = "cli"
+
+[[checks]]
+id = "version"
+argv = ["tfsb", "--version"]
+expect-exit = 0
+expect-stdout-contains = "{version}"
+requires-display = false
