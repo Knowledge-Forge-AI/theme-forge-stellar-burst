@@ -1,0 +1,10 @@
+schema = "rs9.npm.v1alpha1"
+
+[[packages]]
+id = "main"
+name = "@knowledge-forge-ai/theme-forge-stellar-burst"
+assets = ["package"]
+
+[[publish]]
+package = "main"
+destination = "npm"

@@ -1,0 +1,21 @@
+schema = "rs9.releases.v1alpha1"
+
+[release]
+tag = "v{version}"
+prerelease = "reject"
+
+[evidence]
+profile = "npm-package-archive.v1alpha1"
+checksums = "SHA256SUMS"
+assets = [
+  { role = "provenance", name = "PROVENANCE.json" },
+  { role = "notice", name = "NOTICE" },
+]
+
+# The root package carries native prebuilds for these platforms only.
+[[assets]]
+id = "package"
+name = "knowledge-forge-ai-theme-forge-stellar-burst-{version}.tgz"
+format = "npm-tarball"
+platforms = ["aarch64-darwin", "x86_64-darwin", "aarch64-linux", "x86_64-linux"]
+commands = { tfsb = "package/dist/cli.js", tfsb-studio-service = "package/dist/service-protocol/server-cli.js" }
